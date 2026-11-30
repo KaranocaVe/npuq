@@ -5,6 +5,9 @@ import "time"
 
 const DefaultSocket = "/run/npuq/npuq.sock"
 
+// WatchHeartbeat is the maximum time between snapshots on a healthy idle stream.
+const WatchHeartbeat = 10 * time.Second
+
 const (
 	Queued    = "queued"
 	Starting  = "starting"

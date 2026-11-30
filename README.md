@@ -47,7 +47,7 @@ npuq logs "$job" --tail 100
 npuq cancel "$job"
 ```
 
-- `watch` shows live card reservations, queue depth, the oldest queued job and job outcomes over the past 24 hours. Average wait covers jobs that started within that window and measures the time from submission to launch. The dashboard refreshes every two seconds. Use Tab to switch tables, the arrow keys to select a row and see its details, `r` to refresh and `q` to exit.
+- `watch` shows live card reservations, queue depth, the oldest queued job and job outcomes over the past 24 hours. Average wait covers jobs that started within that window and measures the time from submission to launch. The dashboard subscribes to queue changes and updates job timers locally. Click a tab or row, scroll with the mouse wheel, or use Tab and the arrow keys. Job owners and root can open Logs or cancel a job after confirmation. Press `q` to exit. Inside tmux, enable `set -g mouse on` and attach with input enabled.
 - The queue is global and strictly FIFO. A two-device job at the head waits until both devices are free, including when a later one-device job would fit.
 - `submit --request-id` gives API callers a per-account idempotency key. Retrying the same parameters returns the same job ID. Commands with `--json` can be used directly by agents.
 - Running time starts when the job launches. `wait --timeout` limits the client's wait. A job command's exit code is propagated by `wait`. Job or wait timeout returns 124, cancellation returns 130.

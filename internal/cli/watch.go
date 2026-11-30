@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"charm.land/bubbles/v2/table"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/KaranocaVe/npuq/internal/api"
 	"github.com/charmbracelet/x/term"
@@ -17,8 +17,8 @@ func newWatch(socket *string) *cobra.Command {
 	var interval time.Duration
 	cmd := &cobra.Command{
 		Use:               "watch",
-		Short:             "Watch devices and jobs in a live terminal dashboard",
-		Long:              "Watch device health, reservations and the shared FIFO queue. Use Tab to switch between devices and jobs, the arrow keys to select rows, r to refresh, and q to exit.",
+		Short:             "Open the live, mouse-enabled NPU dashboard",
+		Long:              "Watch the device pool and queue as the scheduler publishes changes. Click the tables or use Tab and arrow keys. Job owners and root can open logs or cancel a job from the dashboard.",
 		Example:           "  npuq watch\n  npuq watch --interval 5s",
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
@@ -31,9 +31,13 @@ func newWatch(socket *string) *cobra.Command {
 			if !inOK || !outOK || !term.IsTerminal(in.Fd()) || !term.IsTerminal(out.Fd()) {
 				return errors.New("watch requires a terminal; use npuq queue --json for scripts")
 			}
-			ctx := cmd.Context()
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			model := newDashboard(*socket, interval)
-			model.fetch = func() (*api.Queue, error) { return fetchQueue(ctx, model.socket) }
+			model.ctx = ctx
+			model.uid = uint32(os.Geteuid())
+			model.inbox = make(chan queueUpdate, 1)
+			go readQueue(ctx, model.socket, interval, model.inbox)
 			program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler())
 			_, err := program.Run()
 			if ctx.Err() != nil {
@@ -42,94 +46,168 @@ func newWatch(socket *string) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "time between polls")
+	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "poll interval when connected to an older scheduler")
 	return cmd
 }
 
 func fetchQueue(ctx context.Context, socket string) (*api.Queue, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	response, err := api.Call(ctx, socket, api.Request{Op: "queue", IncludeStats: true})
+	response, err := dashboardCall(ctx, socket, api.Request{Op: "queue", IncludeStats: true})
 	if err == nil && response.Queue == nil {
 		err = errors.New("scheduler returned no queue data")
 	}
 	return response.Queue, err
 }
 
+func dashboardCall(ctx context.Context, socket string, req api.Request) (api.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	return api.Call(ctx, socket, req)
+}
+
+type queueUpdate struct {
+	queue  *api.Queue
+	at     time.Time
+	err    error
+	stream bool
+}
+
+func readQueue(ctx context.Context, socket string, interval time.Duration, inbox chan queueUpdate) {
+	defer close(inbox)
+	publish := func(update queueUpdate) {
+		select {
+		case <-inbox: // Only the newest snapshot is needed if rendering is behind.
+		default:
+		}
+		inbox <- update
+	}
+	for ctx.Err() == nil {
+		err := api.Watch(ctx, socket, func(q *api.Queue) {
+			publish(queueUpdate{queue: q, at: time.Now(), stream: true})
+		})
+		if errors.Is(err, api.ErrWatchUnsupported) {
+			for ctx.Err() == nil {
+				q, err := fetchQueue(ctx, socket)
+				publish(queueUpdate{queue: q, at: time.Now(), err: err})
+				if err != nil || !after(ctx, interval) {
+					break
+				}
+			}
+		} else if ctx.Err() == nil {
+			publish(queueUpdate{err: err})
+		}
+		if !after(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+func after(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 type dashboard struct {
+	ctx           context.Context
+	uid           uint32
 	interval      time.Duration
 	socket        string
-	fetch         func() (*api.Queue, error)
+	inbox         chan queueUpdate
 	width, height int
-	devices, jobs table.Model
+	devices, jobs dashboardGrid
 	jobsFocused   bool
 	queue         *api.Queue
-	updated       time.Time
-	fetching      bool
+	updated, now  time.Time
+	stream        bool
 	err           error
+	status        string
+	refreshing    bool
+	actionPending bool
+	confirm       int64
+	logJob        int64
+	logs          viewport.Model
+	logPending    bool
 }
 
-type pollTick struct{}
-type pollResult struct {
-	queue *api.Queue
-	at    time.Time
-	err   error
+type clockTick time.Time
+type manualUpdate queueUpdate
+type actionResult struct {
+	op  string
+	id  int64
+	res api.Response
+	err error
 }
 
-func (m dashboard) poll() tea.Msg {
-	queue, err := m.fetch()
-	return pollResult{queue: queue, at: time.Now(), err: err}
+func (m dashboard) listen() tea.Msg {
+	select {
+	case <-m.ctx.Done():
+		return nil
+	case update, ok := <-m.inbox:
+		if !ok {
+			return nil
+		}
+		return update
+	}
 }
 
-func (m dashboard) nextTick() tea.Cmd {
-	return tea.Tick(m.interval, func(time.Time) tea.Msg { return pollTick{} })
+func nextClock() tea.Cmd {
+	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return clockTick(now) })
 }
 
-func (m dashboard) Init() tea.Cmd { return tea.Batch(m.poll, m.nextTick()) }
+func (m dashboard) Init() tea.Cmd { return tea.Batch(m.listen, nextClock()) }
+
+func (m *dashboard) applyUpdate(update queueUpdate) {
+	m.err = update.err
+	if update.queue != nil {
+		m.queue, m.updated = update.queue, update.at
+		m.now = maxTime(m.now, update.at)
+		m.syncRows()
+	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return b
+	}
+	return a
+}
 
 func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.layout()
-	case pollResult:
-		m.fetching = false
-		m.err = msg.err
-		if msg.err == nil {
-			m.queue, m.updated = msg.queue, msg.at
+	case queueUpdate:
+		m.stream = msg.stream
+		m.applyUpdate(msg)
+		return m, m.listen
+	case manualUpdate:
+		m.refreshing = false
+		if msg.at.After(m.updated) {
+			m.applyUpdate(queueUpdate(msg))
+		}
+	case clockTick:
+		m.now = maxTime(m.now, time.Time(msg))
+		if m.queue != nil {
 			m.syncRows()
 		}
-		return m, nil
-	case pollTick:
-		if !m.fetching {
-			m.fetching = true
-			return m, tea.Batch(m.poll, m.nextTick())
+		if m.logJob != 0 && !m.logPending {
+			return m, tea.Batch(nextClock(), m.refreshLogs())
 		}
-		return m, m.nextTick()
+		return m, nextClock()
+	case actionResult:
+		m.actionResult(msg)
 	case tea.KeyPressMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		case "tab", "shift+tab":
-			m.focusJobs(!m.jobsFocused)
-		case "left":
-			m.focusJobs(false)
-		case "right":
-			m.focusJobs(true)
-		case "r":
-			if !m.fetching {
-				m.fetching = true
-				return m, m.poll
-			}
-		default:
-			var cmd tea.Cmd
-			if m.jobsFocused {
-				m.jobs, cmd = m.jobs.Update(msg)
-			} else {
-				m.devices, cmd = m.devices.Update(msg)
-			}
-			return m, cmd
-		}
+		return m.handleKey(msg)
+	case tea.MouseClickMsg:
+		return m.handleClick(msg)
+	case tea.MouseWheelMsg:
+		m.handleWheel(msg)
 	}
 	return m, nil
 }

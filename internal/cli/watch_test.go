@@ -18,19 +18,19 @@ func TestDashboardRenderAndReconnect(t *testing.T) {
 		Stats: &api.QueueStats{Succeeded: 3, Failed: 2, Cancelled: 1, TimedOut: 1, Started: 7, MeanWait: 23 * time.Second},
 		Jobs:  []api.Job{{ID: 22, Owner: "fixture", State: api.Queued, SubmittedAt: time.Now().Add(-10 * time.Second), Requested: []int{3, 6}, WaitReason: "waiting for the requested devices"}},
 	}
-	model, _ := m.Update(pollResult{queue: q, at: time.Now()})
+	model, _ := m.Update(queueUpdate{queue: q, at: time.Now()})
 	m = model.(dashboard)
 	for _, part := range []string{"every 2s", "reserved", "#21", "fixture", "3,6", "waiting for the requested devices", "3 OK", "2 failed", "avg wait 23s", "oldest 10s"} {
 		if !strings.Contains(ansi.Strip(m.View().Content), part) {
 			t.Fatalf("missing %q in view:\n%s", part, m.View().Content)
 		}
 	}
-	model, _ = m.Update(pollResult{err: errors.New("offline")})
+	model, _ = m.Update(queueUpdate{err: errors.New("offline")})
 	m = model.(dashboard)
 	if content := m.View().Content; !strings.Contains(content, "Disconnected") || !strings.Contains(content, "#21") {
 		t.Fatalf("unexpected disconnected view:\n%s", content)
 	}
-	model, _ = m.Update(pollResult{queue: &api.Queue{}, at: time.Now()})
+	model, _ = m.Update(queueUpdate{queue: &api.Queue{}, at: time.Now()})
 	if content := model.View().Content; strings.Contains(content, "Disconnected") || !strings.Contains(content, "No active jobs.") {
 		t.Fatalf("unexpected recovered view:\n%s", content)
 	}
@@ -48,7 +48,7 @@ func TestDashboardFitsAndSelects(t *testing.T) {
 		Cards: []api.Card{{ID: 3, State: "free"}},
 		Jobs:  []api.Job{{ID: 1, Owner: "fixture"}, {ID: 42, Owner: "bad\x1b[2J\nextra", State: api.Running}},
 	}
-	model, _ := m.Update(pollResult{queue: q, at: time.Now()})
+	model, _ := m.Update(queueUpdate{queue: q, at: time.Now()})
 	model, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
 	content := ansi.Strip(model.View().Content)
 	if !strings.Contains(content, "Job #42") || strings.Contains(content, "\nextra") {
@@ -73,16 +73,70 @@ func TestDashboardFitsAndSelects(t *testing.T) {
 	}
 }
 
-func TestDashboardManualRefreshDoesNotOverlap(t *testing.T) {
-	m := dashboard{fetching: true}
-	key := tea.KeyPressMsg{Code: 'r', Text: "r"}
-	model, cmd := m.Update(key)
-	if cmd != nil {
-		t.Fatal("started a new poll while busy")
+func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
+	m := sizedDashboard(90, 14)
+	m.uid = 1000
+	q := &api.Queue{
+		Cards: []api.Card{{ID: 3, State: "free"}, {ID: 6, State: "free"}},
+		Jobs: []api.Job{{ID: 21, UID: 1001, Owner: "other", State: api.Queued},
+			{ID: 22, UID: 1000, Owner: "self", State: api.Running}},
 	}
-	model, _ = model.Update(pollResult{queue: &api.Queue{}, at: time.Now()})
-	_, cmd = model.Update(key)
-	if cmd == nil {
-		t.Fatal("manual refresh did not poll")
+	model, _ := m.Update(queueUpdate{queue: q, at: time.Now(), stream: true})
+	if view := model.View(); !strings.Contains(ansi.Strip(view.Content), "Live stream") || view.MouseMode == tea.MouseModeNone {
+		t.Fatalf("unexpected mouse view: %+v", view)
+	}
+	click := func(x, y int) tea.Cmd {
+		t.Helper()
+		var cmd tea.Cmd
+		model, cmd = model.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		return cmd
+	}
+	click(2, firstTableRow+1)
+	if got := model.(dashboard); got.jobsFocused || got.devices.cursor != 1 {
+		t.Fatal("mouse did not select device 6")
+	}
+	click(34, firstTableRow)
+	if cmd := click(18, toolbarRow); cmd != nil {
+		t.Fatal("mouse opened another user's logs")
+	}
+	click(34, firstTableRow+1)
+	if cmd := click(18, toolbarRow); cmd == nil || model.(dashboard).logJob != 22 {
+		t.Fatal("mouse did not open selected job logs")
+	}
+	model, _ = model.Update(actionResult{op: "logs", id: 22, res: api.Response{Log: "line from job\n"}})
+	if !strings.Contains(ansi.Strip(model.View().Content), "line from job") {
+		t.Fatal("job output missing from viewport")
+	}
+	click(2, toolbarRow)
+	click(25, toolbarRow)
+	if got := model.(dashboard).confirm; got != 22 {
+		t.Fatalf("confirmation targets %d", got)
+	}
+	click(2, toolbarRow)
+	if model.(dashboard).confirm != 0 {
+		t.Fatal("keep job did not close confirmation")
+	}
+	click(25, toolbarRow)
+	if cmd := click(13, toolbarRow); cmd == nil || !model.(dashboard).actionPending {
+		t.Fatal("confirmation did not request cancellation")
+	}
+}
+
+func TestDashboardWheelAndMouseAfterScroll(t *testing.T) {
+	m := sizedDashboard(55, 15)
+	q := &api.Queue{}
+	for i := int64(1); i <= 8; i++ {
+		q.Jobs = append(q.Jobs, api.Job{ID: i, State: api.Queued})
+	}
+	model, _ := m.Update(queueUpdate{queue: q, at: time.Now(), stream: true})
+	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: firstTableRow, Button: tea.MouseWheelDown})
+	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: firstTableRow, Button: tea.MouseWheelDown})
+	if got := model.(dashboard).jobs.first; got == 0 {
+		t.Fatal("wheel did not scroll")
+	}
+	first := model.(dashboard).jobs.first
+	model, _ = model.Update(tea.MouseClickMsg{X: 10, Y: firstTableRow, Button: tea.MouseLeft})
+	if job, _ := model.(dashboard).selectedJob(); job.ID != q.Jobs[first].ID {
+		t.Fatalf("click selected job %d, expected %d", job.ID, q.Jobs[first].ID)
 	}
 }

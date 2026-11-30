@@ -35,12 +35,15 @@ type Options struct {
 }
 
 type daemon struct {
-	mu       sync.Mutex
-	store    *store
-	ids      []int
-	eligible []int
-	probe    map[int]device.State
-	jobRoot  string
+	mu           sync.Mutex
+	store        *store
+	ids          []int
+	eligible     []int
+	probe        map[int]device.State
+	jobRoot      string
+	watchSlots   chan struct{}
+	queueUpdated chan struct{}
+	lastQueue    api.Response
 }
 
 func monitor(ctx context.Context, executable string) (*device.Monitor, error) {
@@ -242,7 +245,10 @@ func Serve(ctx context.Context, opts Options) error {
 	}
 	defer l.Close()
 	log.Printf("npuq listening on %s; scheduled logical devices %v", opts.Socket, eligible)
-	d := &daemon{store: store, ids: ids, eligible: eligible, jobRoot: jobRoot}
+	d := &daemon{
+		store: store, ids: ids, eligible: eligible, jobRoot: jobRoot,
+		watchSlots: make(chan struct{}, 16),
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -270,6 +276,7 @@ func Serve(ctx context.Context, opts Options) error {
 			d.mu.Lock()
 			d.probe = probe
 			err = d.tick()
+			d.refreshQueue(false)
 			d.mu.Unlock()
 			if err != nil {
 				log.Printf("schedule: %v", err)
@@ -280,6 +287,7 @@ func Serve(ctx context.Context, opts Options) error {
 			}
 		}
 	})
+	wg.Go(func() { d.queueHeartbeat(runCtx) })
 	slots := make(chan struct{}, 64)
 	for {
 		conn, err := l.AcceptUnix()
@@ -293,7 +301,7 @@ func Serve(ctx context.Context, opts Options) error {
 		case slots <- struct{}{}:
 			wg.Go(func() {
 				defer func() { <-slots }()
-				d.handle(conn)
+				d.handle(runCtx, conn)
 			})
 		default:
 			_ = conn.Close()
@@ -319,8 +327,10 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 	return cred.Uid, nil
 }
 
-func (d *daemon) handle(conn *net.UnixConn) {
+func (d *daemon) handle(ctx context.Context, conn *net.UnixConn) {
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	uid, err := peerUID(conn)
 	if err != nil {
@@ -331,8 +341,15 @@ func (d *daemon) handle(conn *net.UnixConn) {
 		_ = json.NewEncoder(conn).Encode(api.Response{Error: "invalid or oversized request"})
 		return
 	}
+	if req.Op == "watch" {
+		d.serveWatch(ctx, conn, req.IncludeStats)
+		return
+	}
 	d.mu.Lock()
 	response, err := d.dispatch(uid, req)
+	if err == nil && (req.Op == "submit" || req.Op == "cancel") {
+		d.refreshQueue(false)
+	}
 	d.mu.Unlock()
 	if err != nil {
 		response = api.Response{Error: err.Error()}
@@ -353,10 +370,7 @@ func (d *daemon) dispatch(uid uint32, req api.Request) (api.Response, error) {
 		r, err := d.store.insert(uid, owner.Username, *req.Submit)
 		return api.Response{Job: &r.Job}, err
 	case "queue":
-		q, err := d.queue()
-		if err == nil && req.IncludeStats {
-			q.Stats, err = d.store.queueStats(time.Now())
-		}
+		q, err := d.queue(req.IncludeStats)
 		return api.Response{Queue: &q}, err
 	case "status", "cancel", "logs":
 		if req.JobID <= 0 {
@@ -438,7 +452,7 @@ func (d *daemon) cardStatus() ([]api.Card, error) {
 	return cards, nil
 }
 
-func (d *daemon) queue() (api.Queue, error) {
+func (d *daemon) queue(includeStats bool) (api.Queue, error) {
 	cards, err := d.cardStatus()
 	if err != nil {
 		return api.Queue{}, err
@@ -465,7 +479,10 @@ func (d *daemon) queue() (api.Queue, error) {
 		}
 		q.Jobs = append(q.Jobs, job)
 	}
-	return q, nil
+	if includeStats {
+		q.Stats, err = d.store.queueStats(time.Now())
+	}
+	return q, err
 }
 
 func (d *daemon) tick() error {

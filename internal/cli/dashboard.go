@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"charm.land/bubbles/v2/table"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/KaranocaVe/npuq/internal/api"
@@ -30,8 +31,8 @@ const (
 )
 
 func newDashboard(socket string, interval time.Duration) dashboard {
-	m := dashboard{socket: socket, interval: interval, fetching: true,
-		jobsFocused: true, devices: newDashboardTable(false), jobs: newDashboardTable(true)}
+	m := dashboard{socket: socket, interval: interval,
+		jobsFocused: true, devices: newDashboardTable(false), jobs: newDashboardTable(true), logs: viewport.New()}
 	m.layout()
 	return m
 }
@@ -43,21 +44,17 @@ func dashboardTableStyles(focused bool) table.Styles {
 	return styles
 }
 
-func newDashboardTable(focused bool) table.Model {
-	return table.New(table.WithFocused(focused), table.WithStyles(dashboardTableStyles(focused)))
+func newDashboardTable(focused bool) dashboardGrid {
+	return dashboardGrid{Model: table.New(table.WithStyles(dashboardTableStyles(focused)))}
 }
 
 func (m *dashboard) focusJobs(selected bool) {
-	m.jobsFocused = selected
-	if selected {
-		m.jobs.Focus()
-		m.devices.Blur()
-	} else {
-		m.devices.Focus()
-		m.jobs.Blur()
+	if m.jobsFocused != selected {
+		m.status = ""
+		m.jobsFocused = selected
+		m.jobs.SetStyles(dashboardTableStyles(selected))
+		m.devices.SetStyles(dashboardTableStyles(!selected))
 	}
-	m.jobs.SetStyles(dashboardTableStyles(selected))
-	m.devices.SetStyles(dashboardTableStyles(!selected))
 }
 
 func (m *dashboard) layout() {
@@ -74,34 +71,14 @@ func (m *dashboard) layout() {
 		{Title: "State", Width: 9}, {Title: "Cards", Width: max(jobs-41, 7)},
 		{Title: "Elapsed", Width: 8},
 	})
-	for _, grid := range []*table.Model{&m.devices, &m.jobs} {
-		grid.SetHeight(max(m.height-10, 2))
-	}
 	m.devices.SetWidth(max(cards, deviceWidth))
 	m.jobs.SetWidth(max(jobs, 48))
-}
-
-func selectedID(grid table.Model) string {
-	if row := grid.SelectedRow(); row != nil {
-		return row[0]
+	for _, grid := range []*dashboardGrid{&m.devices, &m.jobs} {
+		grid.SetHeight(max(m.height-11, 2))
+		grid.selectIndex(grid.cursor)
 	}
-	return ""
-}
-
-func replaceRows(grid *table.Model, rows []table.Row) {
-	id := selectedID(*grid)
-	grid.SetRows(rows)
-	for i, row := range rows {
-		if row[0] == id {
-			if grid.Cursor() != i {
-				grid.SetCursor(i)
-			}
-			return
-		}
-	}
-	if len(rows) > 0 && grid.Cursor() < 0 {
-		grid.SetCursor(0)
-	}
+	m.logs.SetWidth(max(m.width, 1))
+	m.logs.SetHeight(max(m.height-7, 1))
 }
 
 func (m *dashboard) syncRows() {
@@ -128,7 +105,7 @@ func (m *dashboard) syncRows() {
 		if job.StartedAt != nil {
 			start = *job.StartedAt
 		}
-		end := m.updated
+		end := m.now
 		if job.FinishedAt != nil {
 			end = *job.FinishedAt
 		}
@@ -138,13 +115,14 @@ func (m *dashboard) syncRows() {
 		}
 		jobs = append(jobs, table.Row{strconv.FormatInt(job.ID, 10), printable(job.Owner), printable(job.State), devices, elapsed})
 	}
-	replaceRows(&m.devices, cards)
-	replaceRows(&m.jobs, jobs)
+	m.devices.replace(cards)
+	m.jobs.replace(jobs)
 }
 
 func (m dashboard) View() tea.View {
 	view := tea.NewView(m.render())
 	view.AltScreen = true
+	view.MouseMode = tea.MouseModeCellMotion
 	return view
 }
 
@@ -157,15 +135,31 @@ func (m dashboard) render() string {
 	if m.err != nil {
 		status = dashboardWarn.Render("Disconnected") + "  " + printable(m.err.Error())
 	} else if !m.updated.IsZero() {
-		status = dashboardOK.Render("Live") + fmt.Sprintf("  %s  ·  every %s", m.updated.Format("15:04:05"), m.interval)
+		if m.stream {
+			status = dashboardOK.Render("Live stream") + "  ·  updated " + m.updated.Format("15:04:05")
+		} else {
+			status = dashboardOK.Render("Polling") + fmt.Sprintf("  %s  ·  every %s", m.updated.Format("15:04:05"), m.interval)
+		}
 	}
 	lines := []string{title, status}
 	if m.width < minWidth || m.height < minHeight {
 		lines = append(lines, "Enlarge terminal for the dashboard.", "q quit")
 	} else if m.queue != nil {
-		pool, queue, history := m.summary()
+		lines = append(lines, m.toolbar())
 		rule := dashboardMuted.Render(strings.Repeat("─", m.width))
-		lines = append(lines, pool, queue, history, rule, m.panels(), rule, m.details(), "Tab switch  ·  ↑↓ select  ·  r refresh  ·  q quit")
+		switch {
+		case m.confirm != 0:
+			lines = append(lines, rule, dashboardWarn.Render(fmt.Sprintf("Cancel job #%d?", m.confirm)), "Enter confirms  ·  Esc keeps the job")
+		case m.logJob != 0:
+			lines = append(lines, rule, dashboardTitle.Render(fmt.Sprintf("Job #%d · Logs", m.logJob)), m.logs.View(), rule, "Wheel/↑↓ scroll  ·  Esc back  ·  q quit")
+		default:
+			pool, queue, history := m.summary()
+			detail := m.details()
+			if m.status != "" {
+				detail = m.status
+			}
+			lines = append(lines, pool, queue, history, rule, m.panels(), rule, detail, "Click or Tab to switch  ·  Wheel/↑↓ select  ·  q quit")
+		}
 	}
 	var output []string
 	for _, block := range lines {
@@ -174,6 +168,21 @@ func (m dashboard) render() string {
 		}
 	}
 	return strings.Join(output[:min(m.height, len(output))], "\n")
+}
+
+func (m dashboard) toolbar() string {
+	var labels []string
+	for _, button := range m.buttons() {
+		label := "[" + button.label + "]"
+		switch {
+		case button.selected:
+			label = dashboardTitle.Reverse(true).Render(label)
+		case !button.enabled:
+			label = dashboardMuted.Render(label)
+		}
+		labels = append(labels, label)
+	}
+	return strings.Join(labels, " ")
 }
 
 func (m dashboard) panels() string {
@@ -203,7 +212,7 @@ func panelTitle(label string, count int, focused bool) string {
 
 func (m dashboard) details() string {
 	if m.jobsFocused {
-		if i := m.jobs.Cursor(); i >= 0 && i < len(m.queue.Jobs) {
+		if i := m.jobs.cursor; i >= 0 && i < len(m.queue.Jobs) {
 			job := m.queue.Jobs[i]
 			detail := fmt.Sprintf("Job #%d · %s · %s", job.ID, printable(job.Owner), printable(job.State))
 			if job.WaitReason != "" {
@@ -213,7 +222,7 @@ func (m dashboard) details() string {
 		}
 		return "No active jobs."
 	}
-	if i := m.devices.Cursor(); i >= 0 && i < len(m.queue.Cards) {
+	if i := m.devices.cursor; i >= 0 && i < len(m.queue.Cards) {
 		card := m.queue.Cards[i]
 		state := printable(card.State)
 		if card.JobID != 0 {
@@ -250,7 +259,7 @@ func (m dashboard) summary() (string, string, string) {
 		case api.Queued:
 			queued++
 			if !job.SubmittedAt.IsZero() {
-				oldest = max(oldest, m.updated.Sub(job.SubmittedAt))
+				oldest = max(oldest, m.now.Sub(job.SubmittedAt))
 			}
 		case api.Running:
 			running++
