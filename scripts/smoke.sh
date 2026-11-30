@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+binary=$(realpath "${1:?usage: smoke.sh /path/to/npuq}")
+tmp=$(mktemp -d /tmp/npuq-smoke.XXXXXXXX)
+daemon=
+cleanup() {
+  if [[ -n "$daemon" ]]; then
+    kill "$daemon" 2>/dev/null || true
+    wait "$daemon" 2>/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'cat "$tmp/daemon.log" >&2' ERR
+cd "$tmp"
+export NPUQ_SOCKET="$tmp/run/npuq.sock"
+cat > npu-smi <<'TOOL'
+#!/bin/sh
+if [ "$2" = -m ]; then
+  printf '0 0 3 Ascend 910B3\n1 0 6 Ascend 910B3\n'
+  exit
+fi
+printf '| 0 910B3 | OK |\n| 1 910B3 | OK |\n'
+printf '| NPU     Chip | Process id | Process name | Process memory(MB) |\n'
+printf '| No running processes found in NPU 0 |\n'
+if [ -e "${0%/*}/busy" ]; then
+  printf '| 1 0 | 123 | external | 1 |\n'
+else
+  printf '| No running processes found in NPU 1 |\n'
+fi
+TOOL
+chmod +x npu-smi
+cat > env.sh <<'ENV'
+export ASCEND_RT_VISIBLE_DEVICES=42 ASCEND_DEVICE_ID=42 ASCEND_CUSTOM_OPP_PATH=custom
+ENV
+
+start() {
+  "$binary" serve --group '' --state-dir "$tmp/state" --npu-smi "$tmp/npu-smi" --poll-interval 100ms >> daemon.log 2>&1 &
+  daemon=$!
+  for _ in {1..100}; do
+    if "$binary" queue --json > queue.json 2>/dev/null; then return; fi
+    kill -0 "$daemon"
+    sleep 0.05
+  done
+  return 1
+}
+assert_json() {
+  python3 -c "import json, sys; data=json.load(sys.stdin); assert ($1), data"
+}
+job_id() {
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'
+}
+
+touch busy
+start
+"$binary" doctor --npu-smi "$tmp/npu-smi" | grep -q 'device 6: health=OK occupied=true'
+head=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
+same=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
+[[ "$head" == "$same" ]]
+if "$binary" submit --cards 1 --time-limit 20s --request-id retry-once --no-env -- true; then
+  exit 1
+fi
+next=$("$binary" submit --devices 3 --device-mode explicit --env-script env.sh --time-limit 20s --json --   /bin/bash -c 'printf "%s\n" "${ASCEND_RT_VISIBLE_DEVICES-unset}:$NPUQ_DEVICE_IDS"' | job_id)
+"$binary" queue --json | assert_json 'len(data["jobs"]) == 2 and all(j["state"] == "queued" for j in data["jobs"]) and "behind" in data["jobs"][1]["wait_reason"]'
+rm busy
+"$binary" wait "$head" --timeout 10s --json | assert_json 'data["state"] == "succeeded" and data["devices"] == [3,6]'
+"$binary" wait "$next" --timeout 10s --json | assert_json 'data["state"] == "succeeded"'
+[[ "$("$binary" logs "$head" --tail 1)" == "3,6:3,6:custom:unset" ]]
+[[ "$("$binary" logs "$next")" == "unset:3" ]]
+
+job=$("$binary" submit --devices 3 --no-env --time-limit 20s --json -- /bin/bash -c   'touch started; while [ ! -e finish ]; do sleep 0.1; done; echo survived' | job_id)
+for _ in {1..100}; do
+  [[ ! -e started ]] || break
+  sleep 0.05
+done
+[[ -e started ]]
+kill -KILL "$daemon"
+wait "$daemon" 2>/dev/null || true
+daemon=
+start
+"$binary" status "$job" --json | assert_json 'data["state"] == "running"'
+touch finish
+"$binary" wait "$job" --timeout 10s --json | assert_json 'data["state"] == "succeeded"'
+[[ "$("$binary" logs "$job")" == survived ]]
+
+job=$("$binary" submit --devices 3 --no-env --time-limit 300ms --json -- sleep 10 | job_id)
+set +e
+"$binary" wait "$job" --timeout 10s --json > result.json
+exit_code=$?
+set -e
+[[ "$exit_code" == 124 ]]
+assert_json 'data["state"] == "timed_out"' < result.json
+touch busy
+job=$("$binary" submit --devices 6 --no-env --time-limit 20s --json -- false | job_id)
+"$binary" cancel "$job" --json | assert_json 'data["state"] == "cancelled"'
+job=$("$binary" submit --devices 3 --no-env --time-limit 20s --json -- /bin/bash -c   'touch cancel-ready; exec sleep 20' | job_id)
+for _ in {1..100}; do
+  [[ ! -e cancel-ready ]] || break
+  sleep 0.05
+done
+[[ -e cancel-ready ]]
+"$binary" cancel "$job"
+set +e
+"$binary" wait "$job" --timeout 10s --json > result.json
+exit_code=$?
+set -e
+[[ "$exit_code" == 130 ]]
+assert_json 'data["state"] == "cancelled"' < result.json
+printf 'Scheduler smoke test passed\n'

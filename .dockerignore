@@ -1,0 +1,5 @@
+*
+!dist/
+dist/*
+!dist/npuq-linux-amd64
+!dist/npuq-linux-arm64

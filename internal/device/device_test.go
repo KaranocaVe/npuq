@@ -1,0 +1,85 @@
+package device
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+const mappingFixture = `npu-smi 25.5.0
++-----------------+----------------+----------------+----------------+
+| NPU ID          | Chip ID        | Chip Logic ID  | Chip Name      |
++-----------------+----------------+----------------+----------------+
+| 0               | 0              | 0              | Ascend 910B3   |
+| 0               | 1              | -              | Mcu            |
+| 1               | 0              | 9              | Ascend 910B3   |
++-----------------+----------------+----------------+----------------+
+`
+
+const infoFixture = `+-----------------+--------------+------+
+| NPU ID          | Chip Name    | Health |
++-----------------+--------------+------+
+| 0     910B3     | OK           | ... |
+| 1     910B3     | Warning      | ... |
++-----------------+--------------+------+
+| NPU Chip        | Process id   | Process name | Process memory(MB) |
++-----------------+--------------+--------------+--------------------+
+| 0       0       | 56593        | python3      | 119                |
+| No running processes found in NPU 1 |
+`
+
+func TestMonitorWithFixtureCommand(t *testing.T) {
+	d := t.TempDir()
+	path := filepath.Join(d, "npu-smi")
+	script := "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$2\" = -m ]; then cat " + filepath.Join(d, "mapping") + "; else cat " + filepath.Join(d, "info") + "; fi\n"
+	if err := os.WriteFile(filepath.Join(d, "mapping"), []byte(mappingFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "info"), []byte(infoFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.IDs(); !reflect.DeepEqual(got, []int{0, 9}) {
+		t.Fatalf("IDs=%v", got)
+	}
+	states, err := m.Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if states[0] != (State{Health: "OK", Busy: true, Known: true}) {
+		t.Fatalf("state 0=%+v", states[0])
+	}
+	if states[9] != (State{Health: "Warning", Busy: false, Known: true}) {
+		t.Fatalf("state 9=%+v", states[9])
+	}
+}
+
+func TestMissingProcessSectionIsUnknown(t *testing.T) {
+	got := parseInfo("| 0 910B3 | OK |\n", map[int]location{0: {0, 0}})
+	if got[0].Known {
+		t.Fatalf("expected unknown: %+v", got[0])
+	}
+}
+
+func TestMissingCardProcessRowIsUnknown(t *testing.T) {
+	states := parseInfo(infoFixture, map[int]location{8: {8, 0}, 9: {1, 0}})
+	if states[8].Known || !states[9].Known {
+		t.Fatalf("unexpected process status: %+v", states)
+	}
+}
+
+func TestMissingProcessRowWithHealthIsUnknown(t *testing.T) {
+	data := "| 8 910B3 | OK | ... |\n" + infoFixture
+	states := parseInfo(data, map[int]location{8: {8, 0}})
+	if states[8].Known {
+		t.Fatalf("unexpected process status: %+v", states)
+	}
+}

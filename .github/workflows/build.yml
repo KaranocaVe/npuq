@@ -1,0 +1,75 @@
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      release_version:
+        description: Version to embed in uploaded release binaries
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ inputs.release_version }}
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+      - name: Test with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+      - name: Test without CGO
+        env:
+          CGO_ENABLED: '0'
+        run: go test -count=1 ./...
+      - name: Build and smoke test the static binary
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          artifact="dist/npuq-linux-$ARCH"
+          go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$artifact" ./cmd/npuq
+          readelf --program-headers --wide "$artifact" > "$RUNNER_TEMP/npuq-program-headers"
+          if grep -qE '^[[:space:]]*INTERP[[:space:]]' "$RUNNER_TEMP/npuq-program-headers"; then
+            echo 'Expected a statically linked binary.' >&2
+            exit 1
+          fi
+          "$artifact" --help
+          test "$("$artifact" --version)" = "npuq version $VERSION"
+      - name: Smoke test the scheduler and CLI
+        run: bash scripts/smoke.sh "dist/npuq-linux-$ARCH"
+      - name: Smoke test the container on the target architecture
+        shell: bash
+        run: |
+          docker build --platform "linux/$ARCH" --tag npuq:smoke .
+          docker run --rm --platform "linux/$ARCH" npuq:smoke
+          test "$(docker run --rm --platform "linux/$ARCH" npuq:smoke --version)" = "npuq version $VERSION"
+      - name: Save the verified binary
+        if: inputs.release_version != 'dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npuq-linux-${{ matrix.arch }}
+          path: dist/npuq-linux-${{ matrix.arch }}
+          if-no-files-found: error

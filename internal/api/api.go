@@ -1,0 +1,81 @@
+// Package api defines the local CLI and scheduler protocol.
+package api
+
+import "time"
+
+const DefaultSocket = "/run/npuq/npuq.sock"
+
+const (
+	Queued    = "queued"
+	Starting  = "starting"
+	Running   = "running"
+	Succeeded = "succeeded"
+	Failed    = "failed"
+	Cancelled = "cancelled"
+	TimedOut  = "timed_out"
+	Lost      = "lost"
+)
+
+func Terminal(state string) bool {
+	switch state {
+	case Succeeded, Failed, Cancelled, TimedOut, Lost:
+		return true
+	}
+	return false
+}
+
+type Submit struct {
+	Cards     int           `json:"cards,omitempty"`
+	Devices   []int         `json:"devices,omitempty"`
+	Mode      string        `json:"device_mode"`
+	TimeLimit time.Duration `json:"time_limit_ns"`
+	RequestID string        `json:"request_id,omitempty"`
+	EnvScript string        `json:"env_script,omitempty"`
+	NoEnv     bool          `json:"no_env,omitempty"`
+	Dir       string        `json:"directory"`
+	Argv      []string      `json:"argv"`
+}
+
+type Request struct {
+	Op     string  `json:"op"`
+	JobID  int64   `json:"job_id,omitempty"`
+	Tail   int     `json:"tail,omitempty"`
+	Submit *Submit `json:"submit,omitempty"`
+}
+
+type Job struct {
+	ID          int64      `json:"id"`
+	UID         uint32     `json:"uid"`
+	Owner       string     `json:"owner"`
+	State       string     `json:"state"`
+	Cards       int        `json:"cards"`
+	Requested   []int      `json:"requested_devices,omitempty"`
+	Devices     []int      `json:"devices,omitempty"`
+	SubmittedAt time.Time  `json:"submitted_at"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	ExitCode    *int       `json:"exit_code,omitempty"`
+	Message     string     `json:"message,omitempty"`
+	WaitReason  string     `json:"wait_reason,omitempty"`
+	Spec        *Submit    `json:"spec,omitempty"`
+}
+
+type Card struct {
+	ID     int    `json:"id"`
+	Health string `json:"health,omitempty"`
+	State  string `json:"state"`
+	JobID  int64  `json:"job_id,omitempty"`
+}
+
+type Queue struct {
+	Jobs  []Job  `json:"jobs"`
+	Cards []Card `json:"cards"`
+}
+
+type Response struct {
+	Job       *Job   `json:"job,omitempty"`
+	Queue     *Queue `json:"queue,omitempty"`
+	Log       string `json:"log,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
