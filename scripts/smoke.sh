@@ -55,13 +55,22 @@ job_id() {
 touch busy
 start
 "$binary" doctor --npu-smi "$tmp/npu-smi" | grep -F 'device 6: health=OK occupied=true' > /dev/null
-head=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
-same=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
+cat > print-masked.sh <<'JOB'
+printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"
+JOB
+cat > print-explicit.sh <<'JOB'
+printf "%s\n" "${ASCEND_RT_VISIBLE_DEVICES-unset}:$NPUQ_DEVICE_IDS"
+JOB
+submit_masked() {
+  "$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json -- /bin/bash print-masked.sh | job_id
+}
+head=$(submit_masked)
+same=$(submit_masked)
 [[ "$head" == "$same" ]]
 if "$binary" submit --cards 1 --time-limit 20s --request-id retry-once --no-env -- true; then
   exit 1
 fi
-next=$("$binary" submit --devices 3 --device-mode explicit --env-script env.sh --time-limit 20s --json --   /bin/bash -c 'printf "%s\n" "${ASCEND_RT_VISIBLE_DEVICES-unset}:$NPUQ_DEVICE_IDS"' | job_id)
+next=$("$binary" submit --devices 3 --device-mode explicit --env-script env.sh --time-limit 20s --json -- /bin/bash print-explicit.sh | job_id)
 "$binary" queue --json | assert_json 'len(data["jobs"]) == 2 and all(j["state"] == "queued" for j in data["jobs"]) and "behind" in data["jobs"][1]["wait_reason"]'
 rm busy
 "$binary" wait "$head" --timeout 10s --json | assert_json 'data["state"] == "succeeded" and data["devices"] == [3,6]'
@@ -85,10 +94,11 @@ touch finish
 [[ "$("$binary" logs "$job")" == survived ]]
 
 job=$("$binary" submit --devices 3 --no-env --time-limit 300ms --json -- sleep 10 | job_id)
-set +e
-"$binary" wait "$job" --timeout 10s --json > result.json
-exit_code=$?
-set -e
+if "$binary" wait "$job" --timeout 10s --json > result.json; then
+  exit_code=0
+else
+  exit_code=$?
+fi
 [[ "$exit_code" == 124 ]]
 assert_json 'data["state"] == "timed_out"' < result.json
 touch busy
@@ -101,10 +111,11 @@ for _ in {1..100}; do
 done
 [[ -e cancel-ready ]]
 "$binary" cancel "$job"
-set +e
-"$binary" wait "$job" --timeout 10s --json > result.json
-exit_code=$?
-set -e
+if "$binary" wait "$job" --timeout 10s --json > result.json; then
+  exit_code=0
+else
+  exit_code=$?
+fi
 [[ "$exit_code" == 130 ]]
 assert_json 'data["state"] == "cancelled"' < result.json
 printf 'Scheduler smoke test passed\n'

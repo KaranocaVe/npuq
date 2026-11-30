@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -57,11 +58,24 @@ func (m *Monitor) Probe(ctx context.Context) (map[int]State, error) {
 
 func run(ctx context.Context, executable string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
+	// Some Ascend containers mount the driver libraries without adding
+	// them to the loader cache. A sudo-launched scheduler has no CANN shell.
+	const driverLibraries = "/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64"
+	libraryPath := driverLibraries
+	if extra := os.Getenv("LD_LIBRARY_PATH"); extra != "" {
+		libraryPath += ":" + extra
+	}
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LD_LIBRARY_PATH="+libraryPath)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		var fatal *exec.ExitError
+		if errors.As(err, &fatal) && len(fatal.Stderr) > 0 {
+			detail := strings.TrimSpace(string(fatal.Stderr[:min(len(fatal.Stderr), 512)]))
+			return "", fmt.Errorf("npu-smi %s: %w: %s", strings.Join(args, " "), err, detail)
 		}
 		return "", fmt.Errorf("npu-smi %s: %w", strings.Join(args, " "), err)
 	}
@@ -123,7 +137,7 @@ func parseInfo(data string, mapping map[int]location) map[int]State {
 				_, chipErr := strconv.Atoi(index[1])
 				pid, pidErr := strconv.Atoi(fields[1])
 				if cardErr == nil && chipErr == nil && pidErr == nil && pid > 0 {
-					// Reserve an occupied physical card even on models that expose multiple chips.
+					// A physical card is occupied when any chip reports a process.
 					busy[card] = true
 				}
 			}
