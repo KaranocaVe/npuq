@@ -1,16 +1,19 @@
 package scheduler
 
 import (
+	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestBackgroundMatchesExactProcess(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "keepalive.sh")
-	if err := os.WriteFile(script, []byte("read value\n"), 0600); err != nil {
+	if err := os.WriteFile(script, []byte("echo ready\nread value\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	exe, err := filepath.EvalSymlinks("/bin/sh")
@@ -21,19 +24,30 @@ func TestBackgroundMatchesExactProcess(t *testing.T) {
 	if err != nil || id != 0 {
 		t.Fatalf("parse background: device=%d err=%v", id, err)
 	}
-	cmd := exec.Command(exe, script)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, script)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
 	if err := cmd.Start(); err != nil {
-		input.Close()
 		t.Fatal(err)
 	}
 	defer func() {
 		input.Close()
 		cmd.Wait()
 	}()
+	line, err := bufio.NewReader(output).ReadString('\n')
+	if err != nil || line != "ready\n" {
+		t.Fatalf("background process readiness: %q, %v", line, err)
+	}
 	pid := cmd.Process.Pid
 	if !rule.matches(pid) {
 		t.Fatal("did not match live background process")
