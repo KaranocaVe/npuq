@@ -54,7 +54,7 @@ job_id() {
 
 touch busy
 start
-"$binary" doctor --npu-smi "$tmp/npu-smi" | grep -q 'device 6: health=OK occupied=true'
+"$binary" doctor --npu-smi "$tmp/npu-smi" | grep -F 'device 6: health=OK occupied=true' > /dev/null
 head=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
 same=$("$binary" submit --cards 2 --time-limit 20s --env-script env.sh --request-id retry-once --json --   /bin/bash -c 'printf "%s\n" "$ASCEND_RT_VISIBLE_DEVICES:$NPUQ_DEVICE_IDS:$ASCEND_CUSTOM_OPP_PATH:${ASCEND_DEVICE_ID-unset}"' | job_id)
 [[ "$head" == "$same" ]]
