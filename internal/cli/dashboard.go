@@ -1,0 +1,303 @@
+package cli
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"charm.land/bubbles/v2/table"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/KaranocaVe/npuq/internal/api"
+	"github.com/charmbracelet/x/ansi"
+)
+
+var (
+	dashboardTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	dashboardOK    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
+	dashboardWarn  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3"))
+	dashboardMuted = lipgloss.NewStyle().Faint(true)
+)
+
+const (
+	panelGap    = "  "
+	deviceWidth = 30
+	sideBySide  = 80
+	minWidth    = 48
+	minHeight   = 14
+)
+
+func newDashboard(socket string, interval time.Duration) dashboard {
+	m := dashboard{socket: socket, interval: interval, fetching: true,
+		jobsFocused: true, devices: newDashboardTable(false), jobs: newDashboardTable(true)}
+	m.layout()
+	return m
+}
+
+func dashboardTableStyles(focused bool) table.Styles {
+	styles := table.DefaultStyles()
+	styles.Header = styles.Header.Foreground(lipgloss.Color("6"))
+	styles.Selected = lipgloss.NewStyle().Reverse(focused).Bold(focused)
+	return styles
+}
+
+func newDashboardTable(focused bool) table.Model {
+	return table.New(table.WithFocused(focused), table.WithStyles(dashboardTableStyles(focused)))
+}
+
+func (m *dashboard) focusJobs(selected bool) {
+	m.jobsFocused = selected
+	if selected {
+		m.jobs.Focus()
+		m.devices.Blur()
+	} else {
+		m.devices.Focus()
+		m.jobs.Blur()
+	}
+	m.jobs.SetStyles(dashboardTableStyles(selected))
+	m.devices.SetStyles(dashboardTableStyles(!selected))
+}
+
+func (m *dashboard) layout() {
+	cards, jobs := m.width, m.width
+	if m.width >= sideBySide {
+		cards, jobs = deviceWidth, m.width-deviceWidth-len(panelGap)
+	}
+	m.devices.SetColumns([]table.Column{
+		{Title: "ID", Width: 2}, {Title: "State", Width: 9},
+		{Title: "Health", Width: 6}, {Title: "Job", Width: max(cards-25, 5)},
+	})
+	m.jobs.SetColumns([]table.Column{
+		{Title: "ID", Width: 5}, {Title: "Owner", Width: 9},
+		{Title: "State", Width: 9}, {Title: "Cards", Width: max(jobs-41, 7)},
+		{Title: "Elapsed", Width: 8},
+	})
+	for _, grid := range []*table.Model{&m.devices, &m.jobs} {
+		grid.SetHeight(max(m.height-10, 2))
+	}
+	m.devices.SetWidth(max(cards, deviceWidth))
+	m.jobs.SetWidth(max(jobs, 48))
+}
+
+func selectedID(grid table.Model) string {
+	if row := grid.SelectedRow(); row != nil {
+		return row[0]
+	}
+	return ""
+}
+
+func replaceRows(grid *table.Model, rows []table.Row) {
+	id := selectedID(*grid)
+	grid.SetRows(rows)
+	for i, row := range rows {
+		if row[0] == id {
+			if grid.Cursor() != i {
+				grid.SetCursor(i)
+			}
+			return
+		}
+	}
+	if len(rows) > 0 && grid.Cursor() < 0 {
+		grid.SetCursor(0)
+	}
+}
+
+func (m *dashboard) syncRows() {
+	cards := make([]table.Row, 0, len(m.queue.Cards))
+	for _, card := range m.queue.Cards {
+		job := "—"
+		if card.JobID != 0 {
+			job = "#" + strconv.FormatInt(card.JobID, 10)
+		}
+		cards = append(cards, table.Row{strconv.Itoa(card.ID), printable(card.State), printable(card.Health), job})
+	}
+	jobs := make([]table.Row, 0, len(m.queue.Jobs))
+	for _, job := range m.queue.Jobs {
+		devices := "—"
+		switch {
+		case len(job.Devices) > 0:
+			devices = deviceIDs(job.Devices)
+		case len(job.Requested) > 0:
+			devices = deviceIDs(job.Requested)
+		case job.Cards > 0:
+			devices = fmt.Sprintf("%d req.", job.Cards)
+		}
+		start := job.SubmittedAt
+		if job.StartedAt != nil {
+			start = *job.StartedAt
+		}
+		end := m.updated
+		if job.FinishedAt != nil {
+			end = *job.FinishedAt
+		}
+		elapsed := "—"
+		if !start.IsZero() {
+			elapsed = compactDuration(end.Sub(start))
+		}
+		jobs = append(jobs, table.Row{strconv.FormatInt(job.ID, 10), printable(job.Owner), printable(job.State), devices, elapsed})
+	}
+	replaceRows(&m.devices, cards)
+	replaceRows(&m.jobs, jobs)
+}
+
+func (m dashboard) View() tea.View {
+	view := tea.NewView(m.render())
+	view.AltScreen = true
+	return view
+}
+
+func (m dashboard) render() string {
+	if m.height < 1 || m.width < 1 {
+		return ""
+	}
+	title := dashboardTitle.Render("npuq") + "  Ascend Queue"
+	status := "Connecting to " + printable(m.socket)
+	if m.err != nil {
+		status = dashboardWarn.Render("Disconnected") + "  " + printable(m.err.Error())
+	} else if !m.updated.IsZero() {
+		status = dashboardOK.Render("Live") + fmt.Sprintf("  %s  ·  every %s", m.updated.Format("15:04:05"), m.interval)
+	}
+	lines := []string{title, status}
+	if m.width < minWidth || m.height < minHeight {
+		lines = append(lines, "Enlarge terminal for the dashboard.", "q quit")
+	} else if m.queue != nil {
+		pool, queue, history := m.summary()
+		rule := dashboardMuted.Render(strings.Repeat("─", m.width))
+		lines = append(lines, pool, queue, history, rule, m.panels(), rule, m.details(), "Tab switch  ·  ↑↓ select  ·  r refresh  ·  q quit")
+	}
+	var output []string
+	for _, block := range lines {
+		for _, line := range strings.Split(block, "\n") {
+			output = append(output, ansi.Truncate(line, m.width, "…"))
+		}
+	}
+	return strings.Join(output[:min(m.height, len(output))], "\n")
+}
+
+func (m dashboard) panels() string {
+	cardTitle := panelTitle("Devices", len(m.queue.Cards), !m.jobsFocused)
+	jobTitle := panelTitle("Jobs", len(m.queue.Jobs), m.jobsFocused)
+	card := cardTitle + "\n" + m.devices.View()
+	jobs := jobTitle + "\n" + m.jobs.View()
+	if len(m.queue.Jobs) == 0 {
+		jobs = jobTitle + "\n" + dashboardMuted.Render("  No active jobs.")
+	}
+	if m.width >= sideBySide {
+		return lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(deviceWidth+len(panelGap)).Render(card), jobs)
+	}
+	if m.jobsFocused {
+		return jobs
+	}
+	return card
+}
+
+func panelTitle(label string, count int, focused bool) string {
+	title := fmt.Sprintf("%s · %d", label, count)
+	if focused {
+		return dashboardTitle.Render("▸ " + title)
+	}
+	return "  " + title
+}
+
+func (m dashboard) details() string {
+	if m.jobsFocused {
+		if i := m.jobs.Cursor(); i >= 0 && i < len(m.queue.Jobs) {
+			job := m.queue.Jobs[i]
+			detail := fmt.Sprintf("Job #%d · %s · %s", job.ID, printable(job.Owner), printable(job.State))
+			if job.WaitReason != "" {
+				detail += " · " + printable(job.WaitReason)
+			}
+			return detail
+		}
+		return "No active jobs."
+	}
+	if i := m.devices.Cursor(); i >= 0 && i < len(m.queue.Cards) {
+		card := m.queue.Cards[i]
+		if card.JobID != 0 {
+			return fmt.Sprintf("Device %d · reserved by job #%d", card.ID, card.JobID)
+		}
+		return fmt.Sprintf("Device %d · %s", card.ID, printable(card.State))
+	}
+	return "No devices."
+}
+
+func (m dashboard) summary() (string, string, string) {
+	var free, reserved, external, unavailable, excluded int
+	for _, card := range m.queue.Cards {
+		switch card.State {
+		case "free":
+			free++
+		case "reserved":
+			reserved++
+		case "external":
+			external++
+		case "excluded":
+			excluded++
+		default:
+			unavailable++
+		}
+	}
+	var queued, running, starting int
+	var oldest time.Duration
+	for _, job := range m.queue.Jobs {
+		switch job.State {
+		case api.Queued:
+			queued++
+			if !job.SubmittedAt.IsZero() {
+				oldest = max(oldest, m.updated.Sub(job.SubmittedAt))
+			}
+		case api.Running:
+			running++
+		case api.Starting:
+			starting++
+		}
+	}
+	pool := fmt.Sprintf("Pool  %d free · %d reserved · %d external · %d unavailable · %d excluded", free, reserved, external, unavailable, excluded)
+	live := fmt.Sprintf("Jobs  %d running · %d starting · %d queued", running, starting, queued)
+	if queued > 0 {
+		live += " · oldest " + compactDuration(oldest)
+	}
+	history := "24h   History unavailable"
+	compact := m.width < sideBySide
+	if compact {
+		pool = fmt.Sprintf("Pool  %d free / %d reserved / %d ext / %d down / %d excl", free, reserved, external, unavailable, excluded)
+	}
+	if stats := m.queue.Stats; stats != nil {
+		wait := "—"
+		if stats.Started > 0 {
+			wait = compactDuration(stats.MeanWait)
+		}
+		if compact {
+			history = fmt.Sprintf("24h   %d OK / %d failed / %d other · avg %s", stats.Succeeded, stats.Failed, stats.TimedOut+stats.Cancelled+stats.Lost, wait)
+		} else {
+			history = fmt.Sprintf("24h   %d OK · %d failed · %d timeout · %d cancelled · %d lost · avg wait %s",
+				stats.Succeeded, stats.Failed, stats.TimedOut, stats.Cancelled, stats.Lost, wait)
+		}
+	}
+	return pool, live, history
+}
+
+func compactDuration(duration time.Duration) string {
+	secs := int64(max(duration, 0).Round(time.Second) / time.Second)
+	switch {
+	case secs >= 86400:
+		return fmt.Sprintf("%dd%dh", secs/86400, secs%86400/3600)
+	case secs >= 3600:
+		return fmt.Sprintf("%dh%dm", secs/3600, secs%3600/60)
+	case secs >= 60:
+		return fmt.Sprintf("%dm%ds", secs/60, secs%60)
+	default:
+		return fmt.Sprintf("%ds", secs)
+	}
+}
+
+func printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return ' '
+		}
+		return r
+	}, text)
+}

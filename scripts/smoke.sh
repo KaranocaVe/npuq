@@ -118,4 +118,20 @@ else
 fi
 [[ "$exit_code" == 130 ]]
 assert_json 'data["state"] == "cancelled"' < result.json
+python3 - <<'PY_STATS'
+import json
+import os
+import socket
+
+def queue(include_stats):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.connect(os.environ["NPUQ_SOCKET"])
+        conn.sendall(json.dumps({"op": "queue", "include_stats": include_stats}).encode() + b"\n")
+        return json.load(conn.makefile())["queue"]
+
+assert "stats" not in queue(False)
+stats = queue(True)["stats"]
+assert stats["succeeded"] == 3 and stats["timed_out"] == 1 and stats["cancelled"] == 2, stats
+assert stats["started"] == 5 and stats["mean_wait_ns"] >= 0, stats
+PY_STATS
 printf 'Scheduler smoke test passed\n'

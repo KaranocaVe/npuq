@@ -341,6 +341,9 @@ func (d *daemon) dispatch(uid uint32, req api.Request) (api.Response, error) {
 		return api.Response{Job: &r.Job}, err
 	case "queue":
 		q, err := d.queue()
+		if err == nil && req.IncludeStats {
+			q.Stats, err = d.store.queueStats(time.Now())
+		}
 		return api.Response{Queue: &q}, err
 	case "status", "cancel", "logs":
 		if req.JobID <= 0 {

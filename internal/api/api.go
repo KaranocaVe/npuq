@@ -37,10 +37,11 @@ type Submit struct {
 }
 
 type Request struct {
-	Op     string  `json:"op"`
-	JobID  int64   `json:"job_id,omitempty"`
-	Tail   int     `json:"tail,omitempty"`
-	Submit *Submit `json:"submit,omitempty"`
+	Op           string  `json:"op"`
+	JobID        int64   `json:"job_id,omitempty"`
+	Tail         int     `json:"tail,omitempty"`
+	Submit       *Submit `json:"submit,omitempty"`
+	IncludeStats bool    `json:"include_stats,omitempty"`
 }
 
 type Job struct {
@@ -68,8 +69,20 @@ type Card struct {
 }
 
 type Queue struct {
-	Jobs  []Job  `json:"jobs"`
-	Cards []Card `json:"cards"`
+	Jobs  []Job       `json:"jobs"`
+	Cards []Card      `json:"cards"`
+	Stats *QueueStats `json:"stats,omitempty"`
+}
+
+// QueueStats describes outcomes and queue wait times over the past 24 hours.
+type QueueStats struct {
+	Succeeded int           `json:"succeeded"`
+	Failed    int           `json:"failed"`
+	Cancelled int           `json:"cancelled"`
+	TimedOut  int           `json:"timed_out"`
+	Lost      int           `json:"lost"`
+	Started   int           `json:"started"`
+	MeanWait  time.Duration `json:"mean_wait_ns"`
 }
 
 type Response struct {

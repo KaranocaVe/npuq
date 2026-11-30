@@ -48,6 +48,8 @@ func openStore(dir string) (*store, error) {
 			UNIQUE(uid, request_id)
 		);
 		CREATE INDEX IF NOT EXISTS jobs_state_id ON jobs(state, id);
+		CREATE INDEX IF NOT EXISTS jobs_finished_at ON jobs(unixepoch(json_extract(CAST(record AS TEXT), '$.finished_at'), 'subsec'));
+		CREATE INDEX IF NOT EXISTS jobs_started_at ON jobs(unixepoch(json_extract(CAST(record AS TEXT), '$.started_at'), 'subsec'));
 		CREATE TABLE IF NOT EXISTS reservations (
 			card INTEGER PRIMARY KEY,
 			job INTEGER NOT NULL REFERENCES jobs(id)
@@ -139,6 +141,41 @@ func (s *store) list(query string) ([]record, error) {
 
 func (s *store) queue() ([]record, error) {
 	return s.list("SELECT record FROM jobs WHERE state IN ('queued','starting','running') OR id IN (SELECT job FROM reservations) ORDER BY id")
+}
+
+func (s *store) queueStats(now time.Time) (*api.QueueStats, error) {
+	since := float64(now.Add(-24*time.Hour).UnixMilli()) / 1000
+	until := float64(now.UnixMilli()) / 1000
+	var stats api.QueueStats
+	err := s.QueryRow(`
+		SELECT count(*) FILTER (WHERE state = 'succeeded'),
+		       count(*) FILTER (WHERE state = 'failed'),
+		       count(*) FILTER (WHERE state = 'cancelled'),
+		       count(*) FILTER (WHERE state = 'timed_out'),
+		       count(*) FILTER (WHERE state = 'lost')
+		FROM jobs
+		WHERE unixepoch(json_extract(CAST(record AS TEXT), '$.finished_at'), 'subsec') BETWEEN ? AND ?`,
+		since, until,
+	).Scan(&stats.Succeeded, &stats.Failed, &stats.Cancelled, &stats.TimedOut, &stats.Lost)
+	if err != nil {
+		return nil, err
+	}
+	var waitSeconds float64
+	err = s.QueryRow(`
+		WITH starts AS (
+			SELECT unixepoch(json_extract(CAST(record AS TEXT), '$.started_at'), 'subsec') AS started,
+			       unixepoch(json_extract(CAST(record AS TEXT), '$.submitted_at'), 'subsec') AS submitted
+			FROM jobs
+			WHERE unixepoch(json_extract(CAST(record AS TEXT), '$.started_at'), 'subsec') BETWEEN ? AND ?
+		)
+		SELECT count(*), coalesce(avg(started - submitted), 0)
+		FROM starts WHERE started >= submitted`, since, until,
+	).Scan(&stats.Started, &waitSeconds)
+	if err != nil {
+		return nil, err
+	}
+	stats.MeanWait = (time.Duration(waitSeconds * float64(time.Second))).Round(time.Millisecond)
+	return &stats, nil
 }
 
 func (s *store) held() ([]record, error) {
