@@ -39,6 +39,7 @@ func New(version string, serve func(context.Context, ServeOptions) error, doctor
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Example: `  npuq submit --cards 1 --time-limit 20m -- python ./test_op.py
+  npuq watch
   npuq queue --json
   npuq wait 42 --timeout 30m
   npuq logs 42 --tail 100`,
@@ -50,7 +51,7 @@ func New(version string, serve func(context.Context, ServeOptions) error, doctor
 	_ = root.MarkPersistentFlagFilename("socket")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(
-		newSubmit(&socket), newQueue(&socket), newStatus(&socket),
+		newSubmit(&socket), newQueue(&socket), newWatch(&socket), newStatus(&socket),
 		newCancel(&socket), newLogs(&socket), newWait(&socket),
 		newServe(&socket, serve), newDoctor(&socket, doctor), newCompletion(),
 	)

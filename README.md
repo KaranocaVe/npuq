@@ -38,12 +38,14 @@ sudo npuq serve
 ```sh
 job=$(npuq submit --cards 1 --time-limit 20m -- ./build/test_custom_op)
 npuq queue
+npuq watch
 npuq status "$job"
 npuq wait "$job" --timeout 30m
 npuq logs "$job" --tail 100
 npuq cancel "$job"
 ```
 
+- `watch` shows device states, reservations and pending jobs in a live terminal. It refreshes every two seconds. Use the arrow keys to scroll, `r` to refresh immediately and `q` to exit.
 - The queue is global and strictly FIFO. A two-device job at the head waits until both devices are free, including when a later one-device job would fit.
 - `submit --request-id` gives API callers a per-account idempotency key. Retrying the same parameters returns the same job ID. Commands with `--json` can be used directly by agents.
 - Running time starts when the job launches. `wait --timeout` limits the client's wait. A job command's exit code is propagated by `wait`. Job or wait timeout returns 124, cancellation returns 130.
