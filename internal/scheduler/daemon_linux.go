@@ -30,6 +30,7 @@ import (
 
 type Options struct {
 	Socket, StateDir, Group, Devices, Exclude, NPUSMI string
+	Background                                        []string
 	PollInterval                                      time.Duration
 }
 
@@ -218,6 +219,18 @@ func Serve(ctx context.Context, opts Options) error {
 	if len(eligible) == 0 {
 		return errors.New("the configured pool contains no available device IDs")
 	}
+	for _, entry := range opts.Background {
+		id, process, err := parseBackground(entry)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(eligible, id) {
+			return fmt.Errorf("background process device %d is outside the scheduling pool", id)
+		}
+		if err := m.AllowBackground(id, process.matches); err != nil {
+			return err
+		}
+	}
 	store, err := openStore(opts.StateDir)
 	if err != nil {
 		return err
@@ -405,7 +418,7 @@ func (d *daemon) cardStatus() ([]api.Card, error) {
 	cards := make([]api.Card, 0, len(d.ids))
 	for _, id := range d.ids {
 		status := d.probe[id]
-		card := api.Card{ID: id, Health: status.Health, JobID: held[id]}
+		card := api.Card{ID: id, Health: status.Health, JobID: held[id], BackgroundProcesses: status.BackgroundProcesses}
 		switch {
 		case card.JobID != 0:
 			card.State = "reserved"

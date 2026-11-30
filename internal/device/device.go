@@ -15,9 +15,10 @@ import (
 )
 
 type State struct {
-	Health string
-	Busy   bool
-	Known  bool
+	Health              string
+	Busy                bool
+	Known               bool
+	BackgroundProcesses int
 }
 
 type location struct{ card, chip int }
@@ -25,6 +26,7 @@ type location struct{ card, chip int }
 type Monitor struct {
 	executable string
 	mapping    map[int]location
+	background map[location][]func(int) bool
 }
 
 func Open(ctx context.Context, executable string) (*Monitor, error) {
@@ -53,7 +55,20 @@ func (m *Monitor) Probe(ctx context.Context) (map[int]State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseInfo(out, m.mapping), nil
+	return parseInfo(out, m.mapping, m.background), nil
+}
+
+// AllowBackground exempts matching processes on one logical device from occupancy.
+func (m *Monitor) AllowBackground(id int, match func(pid int) bool) error {
+	loc, ok := m.mapping[id]
+	if !ok {
+		return fmt.Errorf("background process refers to unknown device %d", id)
+	}
+	if m.background == nil {
+		m.background = make(map[location][]func(int) bool)
+	}
+	m.background[loc] = append(m.background[loc], match)
+	return nil
 }
 
 func run(ctx context.Context, executable string, args ...string) (string, error) {
@@ -111,10 +126,11 @@ func parseMapping(data string) (map[int]location, error) {
 
 var noProcessRow = regexp.MustCompile(`(?i)^no running processes found in npu\s+(\d+)$`)
 
-func parseInfo(data string, mapping map[int]location) map[int]State {
+func parseInfo(data string, mapping map[int]location, background map[location][]func(int) bool) map[int]State {
 	health := map[int]string{}
 	busy := map[int]bool{}
-	free := map[int]bool{}
+	reported := map[int]bool{}
+	allowed := map[location]int{}
 	inProcesses := false
 	for _, line := range strings.Split(data, "\n") {
 		fields := pipeFields(line)
@@ -130,14 +146,20 @@ func parseInfo(data string, mapping map[int]location) map[int]State {
 			if match := noProcessRow.FindStringSubmatch(fields[0]); match != nil {
 				card, err := strconv.Atoi(match[1])
 				if err == nil {
-					free[card] = true
+					reported[card] = true
 				}
 			} else if len(index) == 2 && len(fields) >= 4 {
 				card, cardErr := strconv.Atoi(index[0])
-				_, chipErr := strconv.Atoi(index[1])
+				chip, chipErr := strconv.Atoi(index[1])
 				pid, pidErr := strconv.Atoi(fields[1])
 				if cardErr == nil && chipErr == nil && pidErr == nil && pid > 0 {
-					// A physical card is occupied when any chip reports a process.
+					reported[card] = true
+					loc := location{card, chip}
+					matched := slices.ContainsFunc(background[loc], func(match func(int) bool) bool { return match(pid) })
+					if matched {
+						allowed[loc]++
+						continue
+					}
 					busy[card] = true
 				}
 			}
@@ -155,9 +177,10 @@ func parseInfo(data string, mapping map[int]location) map[int]State {
 	for id, loc := range mapping {
 		h := health[loc.card]
 		result[id] = State{
-			Health: h,
-			Busy:   busy[loc.card],
-			Known:  inProcesses && h != "" && (busy[loc.card] || free[loc.card]),
+			Health:              h,
+			Busy:                busy[loc.card],
+			Known:               h != "" && reported[loc.card],
+			BackgroundProcesses: allowed[loc],
 		}
 	}
 	return result

@@ -62,10 +62,11 @@ type Job struct {
 }
 
 type Card struct {
-	ID     int    `json:"id"`
-	Health string `json:"health,omitempty"`
-	State  string `json:"state"`
-	JobID  int64  `json:"job_id,omitempty"`
+	ID                  int    `json:"id"`
+	Health              string `json:"health,omitempty"`
+	State               string `json:"state"`
+	JobID               int64  `json:"job_id,omitempty"`
+	BackgroundProcesses int    `json:"background_processes,omitempty"`
 }
 
 type Queue struct {

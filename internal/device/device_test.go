@@ -63,14 +63,14 @@ func TestMonitorWithFixtureCommand(t *testing.T) {
 }
 
 func TestMissingProcessSectionIsUnknown(t *testing.T) {
-	got := parseInfo("| 0 910B3 | OK |\n", map[int]location{0: {0, 0}})
+	got := parseInfo("| 0 910B3 | OK |\n", map[int]location{0: {0, 0}}, nil)
 	if got[0].Known {
 		t.Fatalf("expected unknown: %+v", got[0])
 	}
 }
 
 func TestMissingCardProcessRowIsUnknown(t *testing.T) {
-	states := parseInfo(infoFixture, map[int]location{8: {8, 0}, 9: {1, 0}})
+	states := parseInfo(infoFixture, map[int]location{8: {8, 0}, 9: {1, 0}}, nil)
 	if states[8].Known || !states[9].Known {
 		t.Fatalf("unexpected process status: %+v", states)
 	}
@@ -78,8 +78,26 @@ func TestMissingCardProcessRowIsUnknown(t *testing.T) {
 
 func TestMissingProcessRowWithHealthIsUnknown(t *testing.T) {
 	data := "| 8 910B3 | OK | ... |\n" + infoFixture
-	states := parseInfo(data, map[int]location{8: {8, 0}})
+	states := parseInfo(data, map[int]location{8: {8, 0}}, nil)
 	if states[8].Known {
 		t.Fatalf("unexpected process status: %+v", states)
 	}
+}
+
+func TestBackgroundProcessOnlyExemptsMatchingDeviceAndPID(t *testing.T) {
+	mapping := map[int]location{0: {0, 0}, 9: {1, 0}}
+	background := map[location][]func(int) bool{{0, 0}: {func(pid int) bool { return pid == 56593 }}}
+	assert := func(info string, wantBusy0, wantBusy9 bool) {
+		t.Helper()
+		states := parseInfo(info, mapping, background)
+		if state := states[0]; !state.Known || state.Busy != wantBusy0 || state.BackgroundProcesses != 1 {
+			t.Fatalf("unexpected card 0 state: %+v", state)
+		}
+		if state := states[9]; !state.Known || state.Busy != wantBusy9 || state.BackgroundProcesses != 0 {
+			t.Fatalf("unexpected card 9 state: %+v", state)
+		}
+	}
+	assert(infoFixture, false, false)
+	assert(infoFixture+"| 0  0 | 56594 | python3 | 119 |\n", true, false)
+	assert(infoFixture+"| 1  0 | 56593 | python3 | 119 |\n", false, true)
 }

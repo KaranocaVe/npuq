@@ -215,10 +215,14 @@ func (m dashboard) details() string {
 	}
 	if i := m.devices.Cursor(); i >= 0 && i < len(m.queue.Cards) {
 		card := m.queue.Cards[i]
+		state := printable(card.State)
 		if card.JobID != 0 {
-			return fmt.Sprintf("Device %d · reserved by job #%d", card.ID, card.JobID)
+			state = fmt.Sprintf("reserved by job #%d", card.JobID)
 		}
-		return fmt.Sprintf("Device %d · %s", card.ID, printable(card.State))
+		if card.BackgroundProcesses > 0 {
+			state += fmt.Sprintf(" · allowed background: %d", card.BackgroundProcesses)
+		}
+		return fmt.Sprintf("Device %d · %s", card.ID, state)
 	}
 	return "No devices."
 }

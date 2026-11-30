@@ -161,9 +161,9 @@ func TestHelpAndCompletionShells(t *testing.T) {
 
 func TestServerAndDoctorCallbacks(t *testing.T) {
 	t.Setenv("NPUQ_SOCKET", "test.sock")
-	wantServe := ServeOptions{Socket: "test.sock", StateDir: "/var/lib/npuq", Group: "npuq", Devices: "auto", Exclude: "0", PollInterval: 2 * time.Second}
+	wantServe := ServeOptions{Socket: "test.sock", StateDir: "/var/lib/npuq", Group: "npuq", Devices: "auto", Exclude: "0", Background: []string{"1:1000:/usr/bin/python3.11:/srv/keepalive.py"}, PollInterval: 2 * time.Second}
 	serve := func(_ context.Context, opts ServeOptions) error {
-		if opts != wantServe {
+		if !reflect.DeepEqual(opts, wantServe) {
 			t.Errorf("serve options %+v, want %+v", opts, wantServe)
 		}
 		return nil
@@ -176,7 +176,7 @@ func TestServerAndDoctorCallbacks(t *testing.T) {
 		_, err := io.WriteString(out, "device available\n")
 		return err
 	}
-	if _, _, err := execute(t, New("test", serve, doctor), "serve", "--exclude=0"); err != nil {
+	if _, _, err := execute(t, New("test", serve, doctor), "serve", "--exclude=0", "--background-process=1:1000:/usr/bin/python3.11:/srv/keepalive.py"); err != nil {
 		t.Fatal(err)
 	}
 	stdout, _, err := execute(t, New("test", serve, doctor), "doctor", "--socket=other.sock", "--npu-smi=/bin/npu-smi")

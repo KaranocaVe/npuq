@@ -20,6 +20,7 @@ type ServeOptions struct {
 	Devices      string
 	Exclude      string
 	NPUSMI       string
+	Background   []string
 	PollInterval time.Duration
 }
 
@@ -85,6 +86,7 @@ func newServe(socket *string, serve func(context.Context, ServeOptions) error) *
 	flags.StringVar(&opts.Devices, "devices", "auto", "logical device IDs to manage (comma-separated), or auto")
 	flags.StringVar(&opts.Exclude, "exclude", "", "logical device IDs to keep out of the queue (comma-separated)")
 	flags.StringVar(&opts.NPUSMI, "npu-smi", "", "path to npu-smi (auto-detect by default)")
+	flags.StringArrayVar(&opts.Background, "background-process", nil, "allow a background process as DEVICE:UID:EXE:SCRIPT (repeatable)")
 	flags.DurationVar(&opts.PollInterval, "poll-interval", 2*time.Second, "interval between scheduler polls")
 	_ = cmd.MarkFlagDirname("state-dir")
 	_ = cmd.MarkFlagFilename("npu-smi")

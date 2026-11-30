@@ -33,6 +33,8 @@ sudo npuq serve
 
 `serve` runs in the foreground. Launch it under your host's service manager or a dedicated tmux session for persistent use. Configure the manager to stop only the scheduler during a restart, so the independent job supervisors can continue. For systemd this means `KillMode=process`. Keep the socket parent and state directory writable only by the service account. Use `serve --exclude 0` to leave a logical device outside the pool, or `serve --devices 1,2,3` for an allowlist. Run `npuq serve --help` for socket, state-directory and driver-tool options.
 
+For a keepalive that can share a card with jobs, add a rule such as `--background-process 0:1000:/usr/bin/python3.11:/srv/keepalive.py`. The scheduler matches the logical device, Linux UID, resolved executable, and absolute script path as the first argument after the executable. Other NPU processes still block allocation on that card. Repeat the flag for additional rules.
+
 ## Submit and monitor
 
 ```sh
