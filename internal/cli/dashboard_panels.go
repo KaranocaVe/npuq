@@ -50,7 +50,7 @@ func (m dashboard) helpLines() []string {
 	case statsScreen:
 		lines = append(lines, "b           Timeline / per-card statistics", "u           Jobs / runtime in per-card view", "d / w       Last 24 hours / last 7 days", "m           Everyone / Mine")
 	}
-	return append(lines, "", "Esc         Close help")
+	return append(lines, "Esc         Close help")
 }
 
 const deviceStripTitle = " NPU  "

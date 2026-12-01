@@ -18,7 +18,7 @@ func newWatch(socket *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "watch",
 		Short:             "Open the live, mouse-enabled NPU dashboard",
-		Long:              "Watch the live device pool and queue, browse finished jobs, and chart outcomes. The live screen shows recent results. Click Full history or Card stats to drill in, or use 1, 2, and 3 for Live, History, and Usage. History supports result and owner filters, job ID lookup, details, and logs. Press ? for view-specific shortcuts and 0 to clear History filters. In Stats, press b for per-card job counts and runtime, and u to switch which metric the bars show. Job owners and root can read logs or cancel jobs.",
+		Long:              "Watch the live device pool and queue, browse finished jobs, and chart outcomes. The live screen shows recent results. Click Full history or Card stats to drill in, or use 1, 2, and 3 for Live, History, and Usage. History supports result and owner filters, job ID lookup, details, and logs. Press ? for view-specific shortcuts and 0 to clear History filters. In Usage, press b for per-card job counts and runtime, and u to switch which metric the bars show. Job owners and root can read logs or cancel jobs.",
 		Example:           "  npuq watch\n  npuq watch --interval 5s",
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
