@@ -18,7 +18,7 @@ func newWatch(socket *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "watch",
 		Short:             "Open the live, mouse-enabled NPU dashboard",
-		Long:              "Watch the device pool and queue as the scheduler publishes changes. Click the tables or use Tab and arrow keys. Job owners and root can open logs or cancel a job from the dashboard.",
+		Long:              "Watch the live device pool and queue, browse finished jobs, and chart outcomes. Click Queue, History, or Stats (keys 1, 2, 3). History supports result and owner filters, job ID lookup, details, and logs. Job owners and root can read logs or cancel jobs.",
 		Example:           "  npuq watch\n  npuq watch --interval 5s",
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
@@ -132,15 +132,19 @@ type dashboard struct {
 	logJob        int64
 	logs          viewport.Model
 	logPending    bool
+	logFollow     bool
+	logRequest    uint64
+	archive       archiveView
 }
 
 type clockTick time.Time
 type manualUpdate queueUpdate
 type actionResult struct {
-	op  string
-	id  int64
-	res api.Response
-	err error
+	op      string
+	id      int64
+	request uint64
+	res     api.Response
+	err     error
 }
 
 func (m dashboard) listen() tea.Msg {
@@ -196,12 +200,25 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.queue != nil {
 			m.syncRows()
 		}
-		if m.logJob != 0 && !m.logPending {
-			return m, tea.Batch(nextClock(), m.refreshLogs())
+		var refresh tea.Cmd
+		if m.logJob != 0 && m.logFollow && !m.logPending {
+			refresh = m.refreshLogs()
+		} else if m.shouldRefreshArchive() {
+			refresh = m.loadArchive(false)
 		}
-		return m, nextClock()
+		return m, tea.Batch(nextClock(), refresh)
 	case actionResult:
 		m.actionResult(msg)
+	case archiveResult:
+		m.applyArchive(msg)
+	case detailResult:
+		m.applyDetail(msg)
+	case tea.PasteMsg:
+		if m.archive.finding {
+			var cmd tea.Cmd
+			m.archive.find, cmd = m.archive.find.Update(msg)
+			return m, cmd
+		}
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.MouseClickMsg:

@@ -40,11 +40,48 @@ type Submit struct {
 }
 
 type Request struct {
-	Op           string  `json:"op"`
-	JobID        int64   `json:"job_id,omitempty"`
-	Tail         int     `json:"tail,omitempty"`
-	Submit       *Submit `json:"submit,omitempty"`
-	IncludeStats bool    `json:"include_stats,omitempty"`
+	Op           string        `json:"op"`
+	JobID        int64         `json:"job_id,omitempty"`
+	Tail         int           `json:"tail,omitempty"`
+	Submit       *Submit       `json:"submit,omitempty"`
+	IncludeStats bool          `json:"include_stats,omitempty"`
+	History      *HistoryQuery `json:"history,omitempty"`
+	Trend        *TrendQuery   `json:"trend,omitempty"`
+}
+
+type HistoryQuery struct {
+	State    string `json:"state,omitempty"`
+	Mine     bool   `json:"mine,omitempty"`
+	BeforeID int64  `json:"before_id,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+type HistoryPage struct {
+	Jobs   []Job `json:"jobs"`
+	NextID int64 `json:"next_id,omitempty"`
+}
+
+type TrendQuery struct {
+	Days int  `json:"days"`
+	Mine bool `json:"mine,omitempty"`
+}
+
+type OutcomeCounts struct {
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Cancelled int `json:"cancelled"`
+	TimedOut  int `json:"timed_out"`
+	Lost      int `json:"lost"`
+}
+
+type OutcomeBucket struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	OutcomeCounts
+}
+
+type OutcomeTrend struct {
+	Buckets []OutcomeBucket `json:"buckets"`
 }
 
 type Job struct {
@@ -90,9 +127,11 @@ type QueueStats struct {
 }
 
 type Response struct {
-	Job       *Job   `json:"job,omitempty"`
-	Queue     *Queue `json:"queue,omitempty"`
-	Log       string `json:"log,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Job       *Job          `json:"job,omitempty"`
+	Queue     *Queue        `json:"queue,omitempty"`
+	Log       string        `json:"log,omitempty"`
+	History   *HistoryPage  `json:"history,omitempty"`
+	Trend     *OutcomeTrend `json:"trend,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Error     string        `json:"error,omitempty"`
 }

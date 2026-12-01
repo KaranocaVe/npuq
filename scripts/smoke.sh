@@ -123,15 +123,33 @@ import json
 import os
 import socket
 
-def queue(include_stats):
+def call(**request):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.connect(os.environ["NPUQ_SOCKET"])
-        conn.sendall(json.dumps({"op": "queue", "include_stats": include_stats}).encode() + b"\n")
-        return json.load(conn.makefile())["queue"]
+        conn.sendall(json.dumps(request).encode() + b"\n")
+        response = json.load(conn.makefile())
+        assert "error" not in response, response
+        return response
+
+def queue(include_stats):
+    return call(op="queue", include_stats=include_stats)["queue"]
 
 assert "stats" not in queue(False)
 stats = queue(True)["stats"]
 assert stats["succeeded"] == 3 and stats["timed_out"] == 1 and stats["cancelled"] == 2, stats
 assert stats["started"] == 5 and stats["mean_wait_ns"] >= 0, stats
+
+first = call(op="history", history={"limit": 3})["history"]
+second = call(op="history", history={"before_id": first["next_id"], "mine": True})["history"]
+recent = first["jobs"] + second["jobs"]
+assert len({job["id"] for job in recent}) == len(recent) == 6, recent
+assert all("spec" not in job and "message" not in job for job in recent), recent
+cancelled = call(op="history", history={"state": "cancelled"})["history"]["jobs"]
+assert len(cancelled) == 2 and all(job["state"] == "cancelled" for job in cancelled), cancelled
+for days, bucket_count in [(1, 6), (7, 7)]:
+    buckets = call(op="trend", trend={"days": days, "mine": True})["trend"]["buckets"]
+    assert len(buckets) == bucket_count, buckets
+    for state in ("succeeded", "failed", "cancelled", "timed_out", "lost"):
+        assert sum(bucket[state] for bucket in buckets) == stats[state], buckets
 PY_STATS
 printf 'Scheduler smoke test passed\n'

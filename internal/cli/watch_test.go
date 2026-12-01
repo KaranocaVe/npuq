@@ -103,7 +103,7 @@ func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
 	if cmd := click(18, toolbarRow); cmd == nil || model.(dashboard).logJob != 22 {
 		t.Fatal("mouse did not open selected job logs")
 	}
-	model, _ = model.Update(actionResult{op: "logs", id: 22, res: api.Response{Log: "line from job\n"}})
+	model, _ = model.Update(actionResult{op: "logs", id: 22, request: model.(dashboard).logRequest, res: api.Response{Log: "line from job\n"}})
 	if !strings.Contains(ansi.Strip(model.View().Content), "line from job") {
 		t.Fatal("job output missing from viewport")
 	}

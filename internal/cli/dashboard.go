@@ -33,6 +33,7 @@ const (
 func newDashboard(socket string, interval time.Duration) dashboard {
 	m := dashboard{socket: socket, interval: interval,
 		jobsFocused: true, devices: newDashboardTable(false), jobs: newDashboardTable(true), logs: viewport.New()}
+	m.archive = newArchive()
 	m.layout()
 	return m
 }
@@ -74,11 +75,12 @@ func (m *dashboard) layout() {
 	m.devices.SetWidth(max(cards, deviceWidth))
 	m.jobs.SetWidth(max(jobs, 48))
 	for _, grid := range []*dashboardGrid{&m.devices, &m.jobs} {
-		grid.SetHeight(max(m.height-11, 2))
+		grid.SetHeight(max(m.height-12, 3))
 		grid.selectIndex(grid.cursor)
 	}
 	m.logs.SetWidth(max(m.width, 1))
 	m.logs.SetHeight(max(m.height-7, 1))
+	m.layoutArchive()
 }
 
 func (m *dashboard) syncRows() {
@@ -152,13 +154,25 @@ func (m dashboard) render() string {
 			lines = append(lines, rule, dashboardWarn.Render(fmt.Sprintf("Cancel job #%d?", m.confirm)), "Enter confirms  ·  Esc keeps the job")
 		case m.logJob != 0:
 			lines = append(lines, rule, dashboardTitle.Render(fmt.Sprintf("Job #%d · Logs", m.logJob)), m.logs.View(), rule, "Wheel/↑↓ scroll  ·  Esc back  ·  q quit")
+		case m.archive.finding:
+			lines = append(lines, rule, "Open a job by ID", m.archive.find.View(), m.archive.findError, "Enter opens  ·  Esc back")
+		case m.archive.detailID != 0:
+			lines = append(lines, rule, dashboardTitle.Render(fmt.Sprintf("Job #%d · Details", m.archive.detailID)), m.archive.detail.View(), rule, "Wheel/↑↓ scroll  ·  Esc back  ·  q quit")
 		default:
-			pool, queue, history := m.summary()
-			detail := m.details()
-			if m.status != "" {
-				detail = m.status
+			lines = append(lines, renderButtons(m.navigation()))
+			switch m.archive.screen {
+			case historyScreen:
+				lines = append(lines, m.historyLines()...)
+			case statsScreen:
+				lines = append(lines, m.trendLines()...)
+			default:
+				pool, queue, history := m.summary()
+				detail := m.details()
+				if m.status != "" {
+					detail = m.status
+				}
+				lines = append(lines, pool, queue, history, rule, m.panels(), rule, detail, "1 Queue · 2 History · 3 Stats · Tab/↑↓ · q quit")
 			}
-			lines = append(lines, pool, queue, history, rule, m.panels(), rule, detail, "Click or Tab to switch  ·  Wheel/↑↓ select  ·  q quit")
 		}
 	}
 	var output []string
@@ -171,8 +185,12 @@ func (m dashboard) render() string {
 }
 
 func (m dashboard) toolbar() string {
+	return renderButtons(m.buttons())
+}
+
+func renderButtons(buttons []dashboardButton) string {
 	var labels []string
-	for _, button := range m.buttons() {
+	for _, button := range buttons {
 		label := "[" + button.label + "]"
 		switch {
 		case button.selected:

@@ -6,13 +6,15 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/table"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/KaranocaVe/npuq/internal/api"
 )
 
 const (
 	toolbarRow    = 2
-	panelRow      = 7
+	navigationRow = 3
+	panelRow      = 8
 	firstTableRow = panelRow + 2
 )
 
@@ -66,8 +68,11 @@ func (m dashboard) buttons() []dashboardButton {
 	if m.logJob != 0 {
 		return []dashboardButton{{"Back", "esc", true, false}, {"Refresh logs", "r", !m.logPending, false}}
 	}
+	if buttons := m.archiveButtons(); buttons != nil {
+		return buttons
+	}
 	job, selected := m.selectedJob()
-	canRead := selected && (m.uid == 0 || job.UID == m.uid)
+	canRead := selected && m.canReadJob(job)
 	return []dashboardButton{
 		{"Devices", "left", true, !m.jobsFocused},
 		{"Jobs", "right", true, m.jobsFocused},
@@ -87,7 +92,7 @@ func (m dashboard) selectedJob() (api.Job, bool) {
 func (m dashboard) action(op string, id int64, tail int) tea.Cmd {
 	return func() tea.Msg {
 		res, err := dashboardCall(m.ctx, m.socket, api.Request{Op: op, JobID: id, Tail: tail})
-		return actionResult{op: op, id: id, res: res, err: err}
+		return actionResult{op: op, id: id, request: m.logRequest, res: res, err: err}
 	}
 }
 
@@ -96,6 +101,7 @@ func (m *dashboard) refreshLogs() tea.Cmd {
 		return nil
 	}
 	m.logPending = true
+	m.logRequest++
 	return m.action("logs", m.logJob, 120)
 }
 
@@ -109,10 +115,10 @@ func (m *dashboard) actionResult(result actionResult) {
 			m.status = fmt.Sprintf("Cancellation requested for job #%d", result.id)
 		}
 	case "logs":
-		m.logPending = false
-		if m.logJob != result.id {
+		if m.logJob != result.id || m.logRequest != result.request {
 			return
 		}
+		m.logPending = false
 		text := result.res.Log
 		if result.err != nil {
 			text = result.err.Error()
@@ -136,7 +142,7 @@ func (m *dashboard) actionResult(result actionResult) {
 
 func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if key == "q" || key == "ctrl+c" {
+	if key == "ctrl+c" || key == "q" && !m.archive.finding {
 		return m, tea.Quit
 	}
 	if m.confirm != 0 {
@@ -153,7 +159,7 @@ func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.logJob != 0 {
 		switch key {
 		case "esc", "backspace":
-			m.logJob = 0
+			m.logJob, m.logPending = 0, false
 		case "r":
 			return m, m.refreshLogs()
 		default:
@@ -162,6 +168,9 @@ func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	}
+	if model, cmd, handled := m.handleArchiveKey(msg); handled {
+		return model, cmd
 	}
 	switch key {
 	case "tab", "shift+tab":
@@ -182,63 +191,70 @@ func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "l", "enter":
 		if job, ok := m.selectedJob(); ok {
-			if m.uid != 0 && m.uid != job.UID {
+			if !m.canReadJob(job) {
 				m.status = "Job logs are available to the owner and root."
 			} else {
-				m.logJob = job.ID
-				m.logs.GotoTop()
-				m.logs.SetContent("Loading job output…")
-				return m, m.refreshLogs()
+				cmd := m.openLogs(job)
+				return m, cmd
 			}
 		}
 	case "c":
 		if job, ok := m.selectedJob(); ok && !api.Terminal(job.State) && !m.actionPending {
-			if m.uid != 0 && m.uid != job.UID {
+			if !m.canReadJob(job) {
 				m.status = "Cancellation is available to the job owner and root."
 			} else {
 				m.confirm = job.ID
 			}
 		}
 	default:
-		grid := m.activeGrid()
-		n := grid.cursor
-		switch key {
-		case "down", "j":
-			n++
-		case "up", "k":
-			n--
-		case "pgdown":
-			n += grid.Height()
-		case "pgup":
-			n -= grid.Height()
-		case "end":
-			n = len(grid.rows) - 1
-		case "home":
-			n = 0
-		default:
-			return m, nil
+		if moveGrid(m.activeGrid(), key) {
+			m.status = ""
 		}
-		grid.selectIndex(n)
-		m.status = ""
 	}
 	return m, nil
+}
+
+func moveGrid(grid *dashboardGrid, key string) bool {
+	n := grid.cursor
+	switch key {
+	case "down", "j":
+		n++
+	case "up", "k":
+		n--
+	case "pgdown":
+		n += grid.Height()
+	case "pgup":
+		n -= grid.Height()
+	case "end":
+		n = len(grid.rows) - 1
+	case "home":
+		n = 0
+	default:
+		return false
+	}
+	grid.selectIndex(n)
+	return true
 }
 
 func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if msg.Button != tea.MouseLeft || m.queue == nil || m.width < minWidth || m.height < minHeight {
 		return m, nil
 	}
-	if msg.Y == toolbarRow {
-		x := 0
-		for _, button := range m.buttons() {
-			width := len(button.label) + 2
-			if msg.X >= x && msg.X < x+width && button.enabled {
-				return m.handleKey(dashboardKey(button.key))
-			}
-			x += width + 1
+	switch msg.Y {
+	case toolbarRow:
+		return m.clickButtons(msg.X, m.buttons())
+	case navigationRow:
+		if !m.modalOpen() {
+			return m.clickButtons(msg.X, m.navigation())
 		}
 	}
-	if m.logJob != 0 || m.confirm != 0 || msg.Y < panelRow {
+	if m.modalOpen() {
+		return m, nil
+	}
+	if m.archive.screen != queueScreen {
+		return m.clickArchive(msg)
+	}
+	if msg.Y < panelRow {
 		return m, nil
 	}
 	if m.width >= sideBySide {
@@ -253,6 +269,28 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m dashboard) clickButtons(x int, buttons []dashboardButton) (tea.Model, tea.Cmd) {
+	for _, button := range buttons {
+		width := len(button.label) + 2
+		if x >= 0 && x < width && button.enabled {
+			return m.handleKey(dashboardKey(button.key))
+		}
+		x -= width + 1
+	}
+	return m, nil
+}
+
+func (m dashboard) canReadJob(job api.Job) bool {
+	return m.uid == 0 || job.UID == m.uid
+}
+
+func (m *dashboard) openLogs(job api.Job) tea.Cmd {
+	m.logJob, m.logFollow = job.ID, !api.Terminal(job.State)
+	m.logs.GotoTop()
+	m.logs.SetContent("Loading job output…")
+	return m.refreshLogs()
+}
+
 func dashboardKey(key string) tea.KeyPressMsg {
 	switch key {
 	case "left":
@@ -261,13 +299,15 @@ func dashboardKey(key string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyRight}
 	case "esc":
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	default:
 		return tea.KeyPressMsg{Code: rune(key[0]), Text: key}
 	}
 }
 
 func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
-	if m.confirm != 0 || m.queue == nil || m.width < minWidth || m.height < minHeight || msg.Y < panelRow && m.logJob == 0 {
+	if m.confirm != 0 || m.queue == nil || m.width < minWidth || m.height < minHeight {
 		return
 	}
 	scroll := 3
@@ -278,18 +318,28 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 	default:
 		return
 	}
-	if m.logJob != 0 {
-		if msg.Y < 5 || msg.Y >= 5+m.logs.Height() {
-			return
+	switch {
+	case m.logJob != 0:
+		scrollDashboardViewport(&m.logs, msg.Y, scroll)
+		return
+	case m.archive.finding:
+		return
+	case m.archive.detailID != 0:
+		scrollDashboardViewport(&m.archive.detail, msg.Y, scroll)
+		return
+	case m.archive.screen == historyScreen:
+		grid := &m.archive.grid
+		if msg.Y >= historyFirstRow && msg.Y < historyFirstRow+grid.Height() {
+			grid.selectIndex(grid.cursor + scroll)
 		}
-		if scroll < 0 {
-			m.logs.ScrollUp(-scroll)
-		} else {
-			m.logs.ScrollDown(scroll)
+		return
+	case m.archive.screen == statsScreen:
+		if msg.Y >= trendFirstRow {
+			m.selectTrend(m.archive.bucket + scroll/3)
 		}
 		return
 	}
-	if msg.Y >= firstTableRow+m.activeGrid().Height() {
+	if msg.Y < panelRow || msg.Y >= firstTableRow+m.activeGrid().Height() {
 		return
 	}
 	if m.width >= sideBySide {
@@ -298,4 +348,15 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 	grid := m.activeGrid()
 	grid.selectIndex(grid.cursor + scroll)
 	m.status = ""
+}
+
+func scrollDashboardViewport(view *viewport.Model, y, scroll int) {
+	if y < 5 || y >= 5+view.Height() {
+		return
+	}
+	if scroll < 0 {
+		view.ScrollUp(-scroll)
+	} else {
+		view.ScrollDown(scroll)
+	}
 }

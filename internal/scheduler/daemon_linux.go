@@ -345,12 +345,24 @@ func (d *daemon) handle(ctx context.Context, conn *net.UnixConn) {
 		d.serveWatch(ctx, conn, req.IncludeStats)
 		return
 	}
-	d.mu.Lock()
-	response, err := d.dispatch(uid, req)
-	if err == nil && (req.Op == "submit" || req.Op == "cancel") {
-		d.refreshQueue(false)
+	var response api.Response
+	if req.Op == "history" || req.Op == "trend" {
+		queryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		switch req.Op {
+		case "history":
+			response.History, err = d.store.history(queryCtx, uid, req.History)
+		case "trend":
+			response.Trend, err = d.store.outcomeTrend(queryCtx, uid, req.Trend, time.Now())
+		}
+	} else {
+		d.mu.Lock()
+		response, err = d.dispatch(uid, req)
+		if err == nil && (req.Op == "submit" || req.Op == "cancel") {
+			d.refreshQueue(false)
+		}
+		d.mu.Unlock()
 	}
-	d.mu.Unlock()
 	if err != nil {
 		response = api.Response{Error: err.Error()}
 	}
