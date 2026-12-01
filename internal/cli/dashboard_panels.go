@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/KaranocaVe/npuq/internal/api"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -53,8 +54,6 @@ func (m dashboard) helpLines() []string {
 	return append(lines, "Esc         Close help")
 }
 
-const deviceStripTitle = " NPU  "
-
 func deviceMark(state string) string {
 	switch state {
 	case "free":
@@ -83,46 +82,6 @@ func styledDeviceState(state string) string {
 		return dashboardMuted.Render(label)
 	default:
 		return dashboardAlert.Render(label)
-	}
-}
-
-func deviceChip(card api.Card) string { return fmt.Sprintf("%d%s ", card.ID, deviceMark(card.State)) }
-
-func (m dashboard) deviceStrip(width int) string {
-	line := dashboardTitle.Render(deviceStripTitle)
-	used := len(deviceStripTitle)
-	for i, card := range m.queue.Cards {
-		chip := deviceChip(card)
-		chipWidth := ansi.StringWidth(chip)
-		if used+chipWidth > width {
-			return line + "…"
-		}
-		if !m.jobsFocused && m.devices.cursor == i {
-			chip = dashboardTitle.Reverse(true).Render(ansi.Strip(chip))
-		}
-		line += chip
-		used += chipWidth
-	}
-	legend := "  ○ free  ● reserved  ◆ external  ! unavailable"
-	if used+ansi.StringWidth(legend) <= width {
-		line += dashboardMuted.Render(legend)
-	}
-	return line
-}
-
-func (m *dashboard) clickDeviceStrip(x int) {
-	left := len(deviceStripTitle)
-	for i, card := range m.queue.Cards {
-		right := left + ansi.StringWidth(deviceChip(card))
-		if right > m.deviceStripWidth() || x < left {
-			return
-		}
-		if x < right {
-			m.focusJobs(false)
-			m.devices.selectIndex(i)
-			return
-		}
-		left = right
 	}
 }
 
@@ -161,58 +120,66 @@ func (m *dashboard) recordActivity() {
 	m.activity = append(m.activity, sample)
 }
 
-func (m dashboard) activityLines() []string {
-	const width = 26
-	values := [width]activitySample{}
-	waitingMax := 0
+func (m dashboard) activityLines(width, height int) []string {
+	const blocks = " ▁▂▃▄▅▆▇█"
+	glyphs := []rune(blocks)
+	chartWidth := width - 2
+	samples := make([]activitySample, chartWidth)
 	for _, sample := range m.activity {
-		i := width - 1 - int(m.now.Sub(sample.at)*width/activityWindow)
-		if i >= 0 && i < width {
-			values[i] = sample
-			waitingMax = max(waitingMax, sample.queued)
+		i := chartWidth - 1 - int(m.now.Sub(sample.at)*time.Duration(chartWidth)/activityWindow)
+		if i >= 0 && i < chartWidth {
+			samples[i] = sample
 		}
 	}
-	blocks := []rune("▁▂▃▄▅▆▇█")
-	glyph := func(known bool, value, ceiling int) rune {
-		if !known {
-			return '·'
-		}
-		return blocks[min(len(blocks)-1, max(value, 0)*(len(blocks)-1)/max(ceiling, 1))]
+	peak := 0
+	for _, sample := range samples {
+		peak = max(peak, sample.queued)
 	}
-	if !m.jobsFocused && m.devices.cursor < len(m.queue.Cards) {
+	reserved, queued := make([]rune, chartWidth), make([]rune, chartWidth)
+	for i, sample := range samples {
+		reserved[i], queued[i] = '·', '·'
+		if !sample.at.IsZero() {
+			reserved[i] = glyphs[1+min(7, 7*sample.reserved/max(1, len(m.queue.Cards)))]
+			queued[i] = glyphs[1+7*sample.queued/max(1, peak)]
+		}
+	}
+	lines := make([]string, 0, height)
+	if m.devices.cursor < len(m.queue.Cards) {
 		card := m.queue.Cards[m.devices.cursor]
-		if t := card.Telemetry; t != nil && t.CorePercent != nil {
-			load := make([]rune, width)
-			for i, sample := range values {
-				core, ok := sample.corePercent[card.ID]
-				load[i] = glyph(ok, core, 100)
+		lines = append(lines, fmt.Sprintf(" NPU %d · AI Core (0–100%%)", card.ID))
+		plotHeight := max(1, height-6)
+		for level := plotHeight - 1; level >= 0; level-- {
+			row := make([]rune, chartWidth)
+			for i, sample := range samples {
+				core, known := sample.corePercent[card.ID]
+				fill := min(max(core, 0), 100) * (8 * plotHeight) / 100
+				row[i] = glyphs[min(8, max(0, fill-8*level))]
+				if level == 0 {
+					switch {
+					case !known:
+						row[i] = '·'
+					case fill == 0:
+						row[i] = '▁'
+					}
+				}
 			}
-			return []string{
-				dashboardTitle.Render(" Last 60s"),
-				" AI Core · 0–100%",
-				" " + dashboardTitle.Render(string(load)),
-			}
+			lines = append(lines, " "+dashboardTitle.Render(string(row)))
 		}
+		lines = append(lines, dashboardMuted.Render(joinDashboardLine(" −60s", "now ", width)))
 	}
-	reserved, queued := make([]rune, width), make([]rune, width)
-	for i, sample := range values {
-		reserved[i] = glyph(!sample.at.IsZero(), sample.reserved, len(m.queue.Cards))
-		queued[i] = glyph(!sample.at.IsZero(), sample.queued, waitingMax)
-	}
-	return []string{
-		dashboardTitle.Render(" Last 60s"),
-		fmt.Sprintf(" Reserved cards · %d max", len(m.queue.Cards)),
-		" " + dashboardTitle.Render(string(reserved)),
-		fmt.Sprintf(" Waiting jobs   · %d peak", waitingMax),
-		" " + dashboardWarn.Render(string(queued)),
-	}
+	return append(lines,
+		fmt.Sprintf(" Reserved cards · %d total", len(m.queue.Cards)), " "+dashboardTitle.Render(string(reserved)),
+		fmt.Sprintf(" Waiting jobs · %d peak", peak), " "+dashboardWarn.Render(string(queued)))
 }
 
-func (m dashboard) queueInspector() string {
-	lines := []string{dashboardTitle.Render(" Inspector")}
+func (m dashboard) selectionLines(height int) []string {
+	if height == 0 {
+		return nil
+	}
+	var lines []string
 	if job, ok := m.selectedJob(); ok {
 		lines = append(lines, jobPreview(job, false)...)
-	} else if !m.jobsFocused && m.devices.cursor < len(m.queue.Cards) {
+	} else if m.devices.cursor < len(m.queue.Cards) {
 		card := m.queue.Cards[m.devices.cursor]
 		lines = append(lines, fmt.Sprintf(" NPU %d   %s %s", card.ID, deviceMark(card.State), printable(card.State)))
 		if card.Health != "" {
@@ -240,22 +207,21 @@ func (m dashboard) queueInspector() string {
 	} else {
 		lines = append(lines, " Select an NPU or a job.")
 	}
-	height := m.recentStart() - panelRow - 1
-	trend := m.activityLines()
-	lines = lines[:min(height, len(lines))]
-	if len(lines)+len(trend)+1 <= height {
-		lines = append(lines, "")
-		lines = append(lines, trend...)
+	if m.live.activity.height == 0 && len(lines)+2 <= height {
+		width := m.live.selection.bodyWidth()
+		activity := m.activityLines(width, 7)
+		lines = append(lines, dashboardMuted.Render(" Waiting jobs · Last 60s"), activity[len(activity)-1])
 	}
-	for i, line := range lines {
-		lines[i] = ansi.Truncate(line, inspectorWidth, "…")
-	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 func miniMeter(ratio float64, width int) string {
+	return meter(ratio, width, dashboardTitle)
+}
+
+func meter(ratio float64, width int, style lipgloss.Style) string {
 	filled := min(max(int(ratio*float64(width)+0.5), 0), width)
-	return dashboardTitle.Render(strings.Repeat("█", filled)) + dashboardMuted.Render(strings.Repeat("─", width-filled))
+	return style.Render(strings.Repeat("█", filled)) + dashboardMuted.Render(strings.Repeat("─", width-filled))
 }
 
 func styledJobState(state string) string {

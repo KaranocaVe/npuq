@@ -12,13 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const (
-	toolbarRow     = 2
-	deviceStripRow = 1
-	queueUsageRow  = 4
-	panelRow       = 6
-	firstTableRow  = panelRow + 2
-)
+const toolbarRow = 2
 
 type dashboardGrid struct {
 	table.Model
@@ -297,48 +291,45 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.clickArchive(msg)
 	}
-	switch msg.Y {
-	case deviceStripRow:
-		cardStatsX := m.width - buttonWidth(cardStatsButton)
-		if msg.X >= cardStatsX {
-			return m.clickButtons(msg.X-cardStatsX, []dashboardButton{cardStatsButton})
+	return m.clickLive(msg.X, msg.Y)
+}
+
+func (m dashboard) clickLive(x, y int) (tea.Model, tea.Cmd) {
+	devices, recent, usage := m.live.devices, m.live.recent, m.live.usage
+	switch {
+	case y == devices.y && devices.contains(x, y) && x >= devices.buttonX(cardStatsButton):
+		return m.clickButtons(x-devices.buttonX(cardStatsButton), []dashboardButton{cardStatsButton})
+	case recent.contains(x, y):
+		if y == recent.y {
+			return m.clickButtons(x-recent.buttonX(historyButton), []dashboardButton{historyButton})
 		}
-		m.clickDeviceStrip(msg.X)
-		return m, nil
-	case queueUsageRow:
-		return m.clickButtons(msg.X, []dashboardButton{usageButton})
-	case panelRow:
-		if m.width < sideBySide {
-			button := m.focusButton()
-			return m.clickButtons(msg.X-m.width+buttonWidth(button), []dashboardButton{button})
+		if i := y - recent.y - 1; i < len(m.recent.jobs) {
+			cmd := m.openDetail(m.recent.jobs[i].ID)
+			return m, cmd
 		}
-	case m.recentStart():
-		return m.clickButtons(msg.X-m.width+buttonWidth(historyButton), []dashboardButton{historyButton})
+	case y == usage.y && usage.contains(x, y):
+		return m.clickButtons(x-usage.buttonX(usageButton), []dashboardButton{usageButton})
 	default:
-		if i := msg.Y - m.recentStart() - 1; i >= 0 && i < m.recentRows() {
-			if i < len(m.recent.jobs) {
-				cmd := m.openDetail(m.recent.jobs[i].ID)
-				return m, cmd
+		if pane, jobs := m.liveTableAt(x, y); pane.height != 0 {
+			m.focusJobs(jobs)
+			grid := m.activeGrid()
+			if i := y - pane.tableRow(); i >= 0 && i < grid.Height() && grid.first+i < len(grid.rows) {
+				grid.selectIndex(grid.first + i)
+				m.status = ""
 			}
-			return m, nil
 		}
-	}
-	if msg.Y < panelRow {
-		return m, nil
-	}
-	if m.hasQueueInspector() && msg.X >= m.width-inspectorWidth-len(panelGap) {
-		return m, nil
-	}
-	if m.width >= sideBySide {
-		m.focusJobs(msg.X >= m.cardTableWidth()+len(panelGap))
-	}
-	grid := m.activeGrid()
-	i := msg.Y - firstTableRow
-	if i >= 0 && i < grid.Height() && grid.first+i < len(grid.rows) {
-		grid.selectIndex(grid.first + i)
-		m.status = ""
 	}
 	return m, nil
+}
+
+func (m dashboard) liveTableAt(x, y int) (livePane, bool) {
+	if m.live.devices.contains(x, y) {
+		return m.live.devices, false
+	}
+	if m.live.jobs.contains(x, y) {
+		return m.live.jobs, true
+	}
+	return livePane{}, false
 }
 
 func (m dashboard) clickButtons(x int, buttons []dashboardButton) (tea.Model, tea.Cmd) {
@@ -411,18 +402,19 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 		}
 		return
 	}
-	if msg.Y < panelRow || msg.Y >= firstTableRow+m.activeGrid().Height() {
+	pane, jobs := m.liveTableAt(msg.X, msg.Y)
+	if pane.height == 0 {
 		return
 	}
-	if m.hasQueueInspector() && msg.X >= m.width-inspectorWidth-len(panelGap) {
-		return
+	grid := &m.devices
+	if jobs {
+		grid = &m.jobs
 	}
-	if m.width >= sideBySide {
-		m.focusJobs(msg.X >= m.cardTableWidth()+len(panelGap))
+	if row := msg.Y - pane.tableRow(); row >= 0 && row < grid.Height() {
+		m.focusJobs(jobs)
+		grid.selectIndex(grid.cursor + scroll)
+		m.status = ""
 	}
-	grid := m.activeGrid()
-	grid.selectIndex(grid.cursor + scroll)
-	m.status = ""
 }
 
 func scrollDashboardViewport(view *viewport.Model, y, scroll int) {

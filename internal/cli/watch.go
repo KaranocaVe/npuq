@@ -119,6 +119,7 @@ type dashboard struct {
 	socket        string
 	inbox         chan queueUpdate
 	width, height int
+	live          liveLayout
 	devices, jobs dashboardGrid
 	jobsFocused   bool
 	queue         *api.Queue

@@ -91,15 +91,15 @@ func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
 		model, cmd = model.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 		return cmd
 	}
-	click(2, firstTableRow+1)
+	click(m.live.devices.x+2, m.live.devices.tableRow()+1)
 	if got := model.(dashboard); got.jobsFocused || got.devices.cursor != 1 {
 		t.Fatal("mouse did not select device 6")
 	}
-	click(34, firstTableRow)
+	click(m.live.jobs.x+2, m.live.jobs.tableRow())
 	if cmd := click(2, 13); cmd != nil {
 		t.Fatal("mouse opened another user's logs")
 	}
-	click(34, firstTableRow+1)
+	click(m.live.jobs.x+2, m.live.jobs.tableRow()+1)
 	if cmd := click(2, 13); cmd == nil || model.(dashboard).logJob != 22 {
 		t.Fatal("mouse did not open selected job logs")
 	}
@@ -129,13 +129,13 @@ func TestDashboardWheelAndMouseAfterScroll(t *testing.T) {
 		q.Jobs = append(q.Jobs, api.Job{ID: i, State: api.Queued})
 	}
 	model, _ := m.Update(queueUpdate{queue: q, at: time.Now(), stream: true})
-	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: firstTableRow, Button: tea.MouseWheelDown})
-	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: firstTableRow, Button: tea.MouseWheelDown})
+	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: m.live.jobs.tableRow(), Button: tea.MouseWheelDown})
+	model, _ = model.Update(tea.MouseWheelMsg{X: 10, Y: m.live.jobs.tableRow(), Button: tea.MouseWheelDown})
 	if got := model.(dashboard).jobs.first; got == 0 {
 		t.Fatal("wheel did not scroll")
 	}
 	first := model.(dashboard).jobs.first
-	model, _ = model.Update(tea.MouseClickMsg{X: 10, Y: firstTableRow, Button: tea.MouseLeft})
+	model, _ = model.Update(tea.MouseClickMsg{X: 10, Y: m.live.jobs.tableRow(), Button: tea.MouseLeft})
 	if job, _ := model.(dashboard).selectedJob(); job.ID != q.Jobs[first].ID {
 		t.Fatalf("click selected job %d, expected %d", job.ID, q.Jobs[first].ID)
 	}
@@ -156,10 +156,10 @@ func TestDashboardHardwareInspectorAndHelp(t *testing.T) {
 	now := time.Now()
 	model, _ := m.Update(queueUpdate{queue: q, at: now, stream: true})
 	model, _ = model.Update(clockTick(now.Add(time.Second)))
-	model, _ = model.Update(tea.MouseClickMsg{X: 6, Y: deviceStripRow, Button: tea.MouseLeft})
+	model, _ = model.Update(tea.MouseClickMsg{X: 6, Y: m.live.devices.tableRow(), Button: tea.MouseLeft})
 	got := model.(dashboard)
 	if got.jobsFocused || got.devices.cursor != 0 || len(got.activity) != 1 || got.activity[0].reserved != 1 {
-		t.Fatal("device strip or live activity did not use the current queue")
+		t.Fatal("device table or live activity did not use the current queue")
 	}
 	content := ansi.Strip(model.View().Content)
 	for _, part := range []string{"NPU 0", "Allowed processes  1", "AI Core    0%", "4.0 / 64.0 GiB", "34°C", "Last 60s"} {

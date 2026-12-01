@@ -27,7 +27,7 @@ func TestHistoryMouseFiltersPagesAndDetails(t *testing.T) {
 	}
 
 	step(queueUpdate{queue: &api.Queue{}, at: time.Now(), stream: true})
-	if cmd := click(70, m.recentStart()); cmd == nil || m.archive.screen != historyScreen {
+	if cmd := click(m.live.recent.buttonX(historyButton)+1, m.live.recent.y); cmd == nil || m.archive.screen != historyScreen {
 		t.Fatal("mouse did not open History")
 	}
 	prior := m.archive.request
@@ -94,7 +94,7 @@ func TestStatsMouseSelectAndNarrowLayout(t *testing.T) {
 		step(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	}
 	step(queueUpdate{queue: &api.Queue{}, at: time.Now(), stream: true})
-	click(4, queueUsageRow)
+	click(buttonWidth(dashboardButton{label: "Refresh"})+2, m.height-1)
 	click(8, toolbarRow)
 	if m.archive.screen != statsScreen || m.archive.days != 7 {
 		t.Fatal("mouse did not select the week chart")
@@ -169,7 +169,7 @@ func TestCardStatsMouseScrollAndMetric(t *testing.T) {
 		q.Cards = append(q.Cards, api.Card{ID: i})
 	}
 	step(queueUpdate{queue: q, at: time.Now(), stream: true})
-	click(4, queueUsageRow)
+	click(buttonWidth(dashboardButton{label: "Refresh"})+2, m.height-1)
 	prior := m.archive.request
 	if click(35, toolbarRow) == nil || !m.archive.byCard {
 		t.Fatal("mouse did not open card stats")

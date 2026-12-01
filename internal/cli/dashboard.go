@@ -24,10 +24,7 @@ var (
 )
 
 const (
-	panelGap       = "  "
-	deviceWidth    = 30
 	inspectorWidth = 31
-	sideBySide     = 80
 	minWidth       = 48
 	minHeight      = 14
 )
@@ -65,41 +62,29 @@ func (m *dashboard) focusJobs(selected bool) {
 
 func (m dashboard) hasInspector() bool { return m.width >= 92 && m.height >= 18 }
 
-func (m dashboard) hasQueueInspector() bool { return m.width >= 117 && m.height >= 18 }
-
-func (m dashboard) cardTableWidth() int {
-	if m.width < sideBySide {
-		return m.width
-	}
-	if m.hasQueueInspector() {
-		return 42
-	}
-	return deviceWidth
-}
-
 func (m *dashboard) layout() {
-	cards, jobs := m.cardTableWidth(), m.width
-	if m.width >= sideBySide {
-		jobs -= cards + len(panelGap)
-	}
-	if m.hasQueueInspector() {
-		jobs -= inspectorWidth + len(panelGap)
-	}
-	showTelemetry := cards >= 42
+	m.live = layoutLive(m.width, m.height)
+	cards, jobs := m.live.devices.bodyWidth(), m.live.jobs.bodyWidth()
+	jobTime := ifWidth(jobs >= 38, 5)
+	stateWidth := min(11, max(10, cards-32))
 	m.devices.SetColumns([]table.Column{
-		{Title: "NPU", Width: 3}, {Title: "State", Width: 9},
-		{Title: "Job", Width: 5}, {Title: "Core", Width: ifWidth(showTelemetry, 4)},
-		{Title: "HBM", Width: ifWidth(showTelemetry, 4)}, {Title: "Temp", Width: ifWidth(showTelemetry, 5)},
-		{Title: "Health", Width: ifWidth(!showTelemetry, 5)},
+		{Title: "NPU", Width: 3}, {Title: "State", Width: stateWidth},
+		{Title: "Job", Width: max(5, cards-27-stateWidth)}, {Title: "Core", Width: 4},
+		{Title: "HBM", Width: 4}, {Title: "Temp", Width: 4},
 	})
+	ownerWidth := jobs - 26
+	if jobTime > 0 {
+		ownerWidth -= jobTime + 2
+	}
 	m.jobs.SetColumns([]table.Column{
-		{Title: "ID", Width: 5}, {Title: "Owner", Width: max(7, jobs-33)},
-		{Title: "State", Width: 8}, {Title: "Cards", Width: 5}, {Title: "Time", Width: 5},
+		{Title: "ID", Width: 5}, {Title: "Owner", Width: max(4, ownerWidth)},
+		{Title: "State", Width: 8}, {Title: "Cards", Width: 5}, {Title: "Time", Width: jobTime},
 	})
 	m.devices.SetWidth(max(cards, 1))
 	m.jobs.SetWidth(max(jobs, 1))
+	m.devices.SetHeight(max(2, m.live.devices.bodyHeight()-ifWidth(m.live.devices.hasSummary(), 1)))
+	m.jobs.SetHeight(max(2, m.live.jobs.bodyHeight()-ifWidth(m.live.jobs.hasSummary(), 1)))
 	for _, grid := range []*dashboardGrid{&m.devices, &m.jobs} {
-		grid.SetHeight(max(m.recentStart()-panelRow-2, 3))
 		grid.selectIndex(grid.cursor)
 	}
 	m.logs.SetWidth(max(m.width, 1))
@@ -133,7 +118,7 @@ func (m *dashboard) syncRows() {
 				temp = fmt.Sprintf("%d°C", *sample.Temperature)
 			}
 		}
-		cards = append(cards, table.Row{strconv.Itoa(card.ID), styledDeviceState(card.State), job, core, hbm, temp, printable(card.Health)})
+		cards = append(cards, table.Row{strconv.Itoa(card.ID), styledDeviceState(card.State), job, core, hbm, temp})
 	}
 	jobs := make([]table.Row, 0, len(m.queue.Jobs))
 	for _, job := range m.queue.Jobs {
@@ -199,7 +184,7 @@ func (m dashboard) render() string {
 		case m.modalOpen():
 			lines = append(lines, "", m.toolbar())
 		case m.archive.screen == queueScreen:
-			lines = append(lines, m.queueLines()...)
+			lines = append(lines, m.liveLines()...)
 			footer = m.dashboardFooter()
 		default:
 			heading := "Job history"
@@ -272,40 +257,6 @@ func renderButtons(buttons []dashboardButton) string {
 	return strings.Join(labels, " ")
 }
 
-func (m dashboard) panels() string {
-	cardTitle := panelTitle("Devices", len(m.queue.Cards), !m.jobsFocused)
-	jobTitle := panelTitle("Jobs", len(m.queue.Jobs), m.jobsFocused)
-	card := cardTitle + "\n" + m.devices.View()
-	jobs := jobTitle + "\n" + m.jobs.View()
-	if len(m.queue.Jobs) == 0 {
-		jobs = jobTitle + "\n" + dashboardMuted.Render("  No active jobs.")
-	}
-	if m.width >= sideBySide {
-		body := joinDashboardColumns(card, jobs, m.cardTableWidth(), "  ")
-		if m.hasQueueInspector() {
-			body = joinDashboardColumns(body, m.queueInspector(), m.width-inspectorWidth-len(panelGap), " │")
-		}
-		return body
-	}
-	if m.jobsFocused {
-		return m.withPanelAction(jobs)
-	}
-	return m.withPanelAction(card)
-}
-
-func (m dashboard) withPanelAction(panel string) string {
-	title, body, _ := strings.Cut(panel, "\n")
-	return joinDashboardLine(title, renderButtons([]dashboardButton{m.focusButton()}), m.width) + "\n" + body
-}
-
-func panelTitle(label string, count int, focused bool) string {
-	title := fmt.Sprintf("%s · %d", label, count)
-	if focused {
-		return dashboardTitle.Render("▸ " + title)
-	}
-	return "  " + title
-}
-
 func (m dashboard) details() string {
 	if m.jobsFocused {
 		if i := m.jobs.cursor; i >= 0 && i < len(m.queue.Jobs) {
@@ -332,7 +283,7 @@ func (m dashboard) details() string {
 	return "No devices."
 }
 
-func (m dashboard) summary() (string, string, string) {
+func (m dashboard) liveSummary() (string, string) {
 	var free, reserved, external, unavailable, excluded int
 	for _, card := range m.queue.Cards {
 		switch card.State {
@@ -363,38 +314,23 @@ func (m dashboard) summary() (string, string, string) {
 			starting++
 		}
 	}
-	pool := fmt.Sprintf("Pool  %d free · %d reserved · %d external · %d unavailable · %d excluded", free, reserved, external, unavailable, excluded)
-	live := fmt.Sprintf("Jobs  %d running · %d starting · %d queued", running, starting, queued)
+	pool := fmt.Sprintf("%d free · %d reserved", free, reserved)
+	for _, item := range []struct {
+		count int
+		label string
+	}{{external, "ext"}, {unavailable, "down"}, {excluded, "excl"}} {
+		if item.count > 0 {
+			pool += fmt.Sprintf(" · %d %s", item.count, item.label)
+		}
+	}
+	live := fmt.Sprintf("%d run · %d queued", running, queued)
 	if queued > 0 {
 		live += " · oldest " + compactDuration(oldest)
 	}
-	history := "24h outcomes unavailable"
-	compact := m.width < sideBySide
-	if compact {
-		parts := []string{fmt.Sprintf("%d free", free), fmt.Sprintf("%d reserved", reserved)}
-		for _, item := range []struct {
-			count int
-			label string
-		}{{external, "ext"}, {unavailable, "down"}, {excluded, "excl"}} {
-			if item.count > 0 {
-				parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
-			}
-		}
-		pool = "Pool  " + strings.Join(parts, " · ")
+	if starting > 0 {
+		live += fmt.Sprintf(" · %d starting", starting)
 	}
-	if stats := m.queue.Stats; stats != nil {
-		wait := "—"
-		if stats.Started > 0 {
-			wait = compactDuration(stats.MeanWait)
-		}
-		if compact {
-			history = fmt.Sprintf("%d OK · %d fail · %d other · avg %s", stats.Succeeded, stats.Failed, stats.TimedOut+stats.Cancelled+stats.Lost, wait)
-		} else {
-			history = fmt.Sprintf("%d OK · %d failed · %d timeout · %d cancelled · %d lost · avg wait %s",
-				stats.Succeeded, stats.Failed, stats.TimedOut, stats.Cancelled, stats.Lost, wait)
-		}
-	}
-	return pool, live, history
+	return pool, live
 }
 
 func compactDuration(duration time.Duration) string {

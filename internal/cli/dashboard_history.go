@@ -15,7 +15,7 @@ import (
 
 func (m dashboard) historyListWidth() int {
 	if m.hasInspector() {
-		return m.width - inspectorWidth - len(panelGap)
+		return m.width - inspectorWidth - 2
 	}
 	return m.width
 }
