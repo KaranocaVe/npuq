@@ -273,7 +273,7 @@ func (m dashboard) queueInspector() string {
 
 func miniMeter(ratio float64, width int) string {
 	filled := min(max(int(ratio*float64(width)+0.5), 0), width)
-	return dashboardTitle.Render(strings.Repeat("━", filled)) + dashboardMuted.Render(strings.Repeat("─", width-filled))
+	return dashboardTitle.Render(strings.Repeat("█", filled)) + dashboardMuted.Render(strings.Repeat("─", width-filled))
 }
 
 func styledJobState(state string) string {
