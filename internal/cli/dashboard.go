@@ -99,7 +99,7 @@ func (m *dashboard) layout() {
 	m.devices.SetWidth(max(cards, 1))
 	m.jobs.SetWidth(max(jobs, 1))
 	for _, grid := range []*dashboardGrid{&m.devices, &m.jobs} {
-		grid.SetHeight(max(m.height-12, 3))
+		grid.SetHeight(max(m.recentStart()-panelRow-2, 3))
 		grid.selectIndex(grid.cursor)
 	}
 	m.logs.SetWidth(max(m.width, 1))
@@ -195,14 +195,18 @@ func (m dashboard) render() string {
 		lines = append(lines, "Enlarge terminal for the dashboard.", "q quit")
 	} else if m.queue != nil {
 		rule := dashboardMuted.Render(strings.Repeat("─", m.width))
-		if m.modalOpen() {
+		switch {
+		case m.modalOpen():
 			lines = append(lines, "", m.toolbar())
-		} else {
-			top := m.deviceStrip()
-			if m.archive.screen != queueScreen {
-				top = rule
+		case m.archive.screen == queueScreen:
+			lines = append(lines, m.queueLines()...)
+			footer = m.dashboardFooter()
+		default:
+			heading := "Job history"
+			if m.archive.screen == statsScreen {
+				heading = "Usage"
 			}
-			lines = append(lines, m.navigationBar(), m.toolbar(), top)
+			lines = append(lines, dashboardTitle.Render(heading), m.toolbar(), rule)
 			footer = m.dashboardFooter()
 		}
 		switch {
@@ -230,13 +234,6 @@ func (m dashboard) render() string {
 					stats = []string{joinDashboardColumns(strings.Join(stats, "\n"), preview, m.historyListWidth(), " │")}
 				}
 				lines = append(lines, stats...)
-			default:
-				pool, queue, history := m.summary()
-				detail := m.details()
-				if m.status != "" {
-					detail = m.status
-				}
-				lines = append(lines, pool, queue, history, rule, m.panels(), detail)
 			}
 		}
 	}
@@ -246,7 +243,8 @@ func (m dashboard) render() string {
 			output = append(output, ansi.Truncate(line, m.width, "…"))
 		}
 	}
-	if footer != "" && len(output) < m.height {
+	if footer != "" {
+		output = output[:min(len(output), m.height-1)]
 		for len(output) < m.height-1 {
 			output = append(output, "")
 		}
@@ -290,9 +288,14 @@ func (m dashboard) panels() string {
 		return body
 	}
 	if m.jobsFocused {
-		return jobs
+		return m.withPanelAction(jobs)
 	}
-	return card
+	return m.withPanelAction(card)
+}
+
+func (m dashboard) withPanelAction(panel string) string {
+	title, body, _ := strings.Cut(panel, "\n")
+	return joinDashboardLine(title, renderButtons([]dashboardButton{m.focusButton()}), m.width) + "\n" + body
 }
 
 func panelTitle(label string, count int, focused bool) string {
@@ -365,7 +368,7 @@ func (m dashboard) summary() (string, string, string) {
 	if queued > 0 {
 		live += " · oldest " + compactDuration(oldest)
 	}
-	history := "24h   History unavailable"
+	history := "24h outcomes unavailable"
 	compact := m.width < sideBySide
 	if compact {
 		parts := []string{fmt.Sprintf("%d free", free), fmt.Sprintf("%d reserved", reserved)}
@@ -385,9 +388,9 @@ func (m dashboard) summary() (string, string, string) {
 			wait = compactDuration(stats.MeanWait)
 		}
 		if compact {
-			history = fmt.Sprintf("24h   %d OK / %d failed / %d other · avg %s", stats.Succeeded, stats.Failed, stats.TimedOut+stats.Cancelled+stats.Lost, wait)
+			history = fmt.Sprintf("%d OK · %d fail · %d other · avg %s", stats.Succeeded, stats.Failed, stats.TimedOut+stats.Cancelled+stats.Lost, wait)
 		} else {
-			history = fmt.Sprintf("24h   %d OK · %d failed · %d timeout · %d cancelled · %d lost · avg wait %s",
+			history = fmt.Sprintf("%d OK · %d failed · %d timeout · %d cancelled · %d lost · avg wait %s",
 				stats.Succeeded, stats.Failed, stats.TimedOut, stats.Cancelled, stats.Lost, wait)
 		}
 	}

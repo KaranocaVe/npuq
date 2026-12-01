@@ -23,7 +23,7 @@ func (m dashboard) cardChartButton() []dashboardButton {
 }
 
 func (m dashboard) cardChartHeight() int {
-	return max(m.height-trendFirstRow-2, 1)
+	return max(m.height-trendFirstRow-3, 1)
 }
 
 func (m dashboard) cardChartPage() (cards []api.DeviceStats, selected, first, stop int) {

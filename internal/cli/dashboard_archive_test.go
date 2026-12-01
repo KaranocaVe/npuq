@@ -27,7 +27,7 @@ func TestHistoryMouseFiltersPagesAndDetails(t *testing.T) {
 	}
 
 	step(queueUpdate{queue: &api.Queue{}, at: time.Now(), stream: true})
-	if cmd := click(9, navigationRow); cmd == nil || m.archive.screen != historyScreen {
+	if cmd := click(70, m.recentStart()); cmd == nil || m.archive.screen != historyScreen {
 		t.Fatal("mouse did not open History")
 	}
 	prior := m.archive.request
@@ -94,7 +94,7 @@ func TestStatsMouseSelectAndNarrowLayout(t *testing.T) {
 		step(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	}
 	step(queueUpdate{queue: &api.Queue{}, at: time.Now(), stream: true})
-	click(19, navigationRow)
+	click(4, queueUsageRow)
 	click(8, toolbarRow)
 	if m.archive.screen != statsScreen || m.archive.days != 7 {
 		t.Fatal("mouse did not select the week chart")
@@ -106,7 +106,8 @@ func TestStatsMouseSelectAndNarrowLayout(t *testing.T) {
 	}
 	trend.Buckets[1].OutcomeCounts = api.OutcomeCounts{Succeeded: 2, Failed: 1}
 	step(archiveResult{request: m.archive.request, res: api.Response{Trend: trend}})
-	click(8, trendFirstRow+1)
+	first, _ := m.trendChartPage()
+	click(8, trendFirstRow+1-first)
 	content := ansi.Strip(m.View().Content)
 	for _, want := range []string{"24h buckets", "█", "▓", "OK 2 · Fail 1", "▸"} {
 		if !strings.Contains(content, want) {
@@ -116,7 +117,7 @@ func TestStatsMouseSelectAndNarrowLayout(t *testing.T) {
 	if m.archive.bucket != 1 || len(strings.Split(content, "\n")) > 14 {
 		t.Fatalf("incorrect selection or layout: %s", content)
 	}
-	click(9, navigationRow)
+	step(dashboardKey("2"))
 	finish := time.Now()
 	step(archiveResult{request: m.archive.request, res: api.Response{History: &api.HistoryPage{
 		Jobs: []api.Job{{ID: 31, UID: 2000, Owner: "fixture", State: api.Succeeded, FinishedAt: &finish}},
@@ -168,7 +169,7 @@ func TestCardStatsMouseScrollAndMetric(t *testing.T) {
 		q.Cards = append(q.Cards, api.Card{ID: i})
 	}
 	step(queueUpdate{queue: q, at: time.Now(), stream: true})
-	click(19, navigationRow)
+	click(4, queueUsageRow)
 	prior := m.archive.request
 	if click(35, toolbarRow) == nil || !m.archive.byCard {
 		t.Fatal("mouse did not open card stats")
@@ -182,7 +183,9 @@ func TestCardStatsMouseScrollAndMetric(t *testing.T) {
 		t.Fatalf("idle card absent: %s", content)
 	}
 	step(tea.KeyPressMsg{Code: tea.KeyPgDown})
-	step(tea.MouseWheelMsg{X: 5, Y: trendFirstRow, Button: tea.MouseWheelDown})
+	for i := 0; i < 2; i++ {
+		step(tea.MouseWheelMsg{X: 5, Y: trendFirstRow, Button: tea.MouseWheelDown})
+	}
 	if m.archive.cardID != 7 {
 		t.Fatal("wheel and page-down did not reach card 7")
 	}

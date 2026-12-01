@@ -197,6 +197,13 @@ func renderTrendLegend() string {
 	return strings.Join(legend, "  ")
 }
 
+func (m dashboard) trendChartPage() (first, stop int) {
+	count := len(m.archive.trend.Buckets)
+	height := max(m.height-trendFirstRow-2, 1)
+	first = min(max(m.archive.bucket-height+1, 0), max(count-height, 0))
+	return first, min(first+height, count)
+}
+
 func (m dashboard) trendLines() []string {
 	a := m.archive
 	hours := 4
@@ -218,7 +225,9 @@ func (m dashboard) trendLines() []string {
 		sum += total
 	}
 	width := min(48, max(m.historyListWidth()-19-len(strconv.Itoa(peak)), 1))
-	for i, bucket := range a.trend.Buckets {
+	first, stop := m.trendChartPage()
+	for i := first; i < stop; i++ {
+		bucket := a.trend.Buckets[i]
 		start, end := bucket.Start.Local(), bucket.End.Local()
 		label := start.Format("02 15:04") + "–" + end.Format("15:04")
 		if a.days == 7 {

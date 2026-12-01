@@ -96,11 +96,11 @@ func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
 		t.Fatal("mouse did not select device 6")
 	}
 	click(34, firstTableRow)
-	if cmd := click(18, toolbarRow); cmd != nil {
+	if cmd := click(2, 13); cmd != nil {
 		t.Fatal("mouse opened another user's logs")
 	}
 	click(34, firstTableRow+1)
-	if cmd := click(18, toolbarRow); cmd == nil || model.(dashboard).logJob != 22 {
+	if cmd := click(2, 13); cmd == nil || model.(dashboard).logJob != 22 {
 		t.Fatal("mouse did not open selected job logs")
 	}
 	model, _ = model.Update(actionResult{op: "logs", id: 22, request: model.(dashboard).logRequest, res: api.Response{Log: "line from job\n"}})
@@ -108,7 +108,7 @@ func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
 		t.Fatal("job output missing from viewport")
 	}
 	click(2, toolbarRow)
-	click(25, toolbarRow)
+	click(9, 13)
 	if got := model.(dashboard).confirm; got != 22 {
 		t.Fatalf("confirmation targets %d", got)
 	}
@@ -116,7 +116,7 @@ func TestDashboardMouseSelectLogsAndCancel(t *testing.T) {
 	if model.(dashboard).confirm != 0 {
 		t.Fatal("keep job did not close confirmation")
 	}
-	click(25, toolbarRow)
+	click(9, 13)
 	if cmd := click(13, toolbarRow); cmd == nil || !model.(dashboard).actionPending {
 		t.Fatal("confirmation did not request cancellation")
 	}
@@ -167,7 +167,7 @@ func TestDashboardHardwareInspectorAndHelp(t *testing.T) {
 			t.Fatalf("missing %q in %s", part, content)
 		}
 	}
-	model, _ = model.Update(tea.MouseClickMsg{X: 118, Y: navigationRow, Button: tea.MouseLeft})
+	model, _ = model.Update(tea.MouseClickMsg{X: 118, Y: 25, Button: tea.MouseLeft})
 	if !strings.Contains(ansi.Strip(model.View().Content), "Keyboard shortcuts") {
 		t.Fatal("mouse did not open help")
 	}

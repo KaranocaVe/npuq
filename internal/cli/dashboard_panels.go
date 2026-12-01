@@ -34,35 +34,17 @@ func joinDashboardColumns(left, right string, width int, separator string) strin
 	return strings.Join(lines, "\n")
 }
 
-func (m dashboard) navigationBar() string {
-	return joinDashboardLine(renderButtons(m.navigation()), "[? Help]", m.width)
-}
-
-func (m dashboard) dashboardFooter() string {
-	hints := "↑↓ Select   Tab Focus   l Logs"
-	switch m.archive.screen {
-	case historyScreen:
-		hints = "↑↓ Select   ↵ Details   [ ] Page"
-	case statsScreen:
-		hints = "↑↓ Inspect   b View"
-		if m.archive.byCard {
-			hints += "   u Metric"
-		}
-	}
-	return joinDashboardLine(dashboardMuted.Render(hints), dashboardMuted.Render("? Help   q Quit"), m.width)
-}
-
 func (m dashboard) helpLines() []string {
 	lines := []string{
 		dashboardTitle.Render("Keyboard shortcuts"),
 		"",
-		"1 / 2 / 3   Queue / History / Stats",
+		"1 / 2 / 3   Live / History / Usage",
 		"↑ / ↓       Select a row or bar",
 		"r           Refresh current view",
 	}
 	switch m.archive.screen {
 	case queueScreen:
-		lines = append(lines, "Tab         Switch devices and jobs", "l           Open job logs", "c           Request job cancellation")
+		lines = append(lines, "Tab         Switch devices and jobs", "h / o       History / latest finished job", "p / s       Card stats / 24-hour usage", "l / c       Job logs / cancel")
 	case historyScreen:
 		lines = append(lines, "Enter / l   Job details / logs", "[ / ]       Previous / next page", "/ / 0       Find by ID / clear filters", "m           Everyone / Mine")
 	case statsScreen:
@@ -106,41 +88,41 @@ func styledDeviceState(state string) string {
 
 func deviceChip(card api.Card) string { return fmt.Sprintf("%d%s ", card.ID, deviceMark(card.State)) }
 
-func (m dashboard) deviceStrip() string {
+func (m dashboard) deviceStrip(width int) string {
 	line := dashboardTitle.Render(deviceStripTitle)
 	used := len(deviceStripTitle)
 	for i, card := range m.queue.Cards {
 		chip := deviceChip(card)
-		width := ansi.StringWidth(chip)
-		if used+width > m.width {
+		chipWidth := ansi.StringWidth(chip)
+		if used+chipWidth > width {
 			return line + "…"
 		}
 		if !m.jobsFocused && m.devices.cursor == i {
 			chip = dashboardTitle.Reverse(true).Render(ansi.Strip(chip))
 		}
 		line += chip
-		used += width
+		used += chipWidth
 	}
 	legend := "  ○ free  ● reserved  ◆ external  ! unavailable"
-	if used+ansi.StringWidth(legend) <= m.width {
+	if used+ansi.StringWidth(legend) <= width {
 		line += dashboardMuted.Render(legend)
 	}
 	return line
 }
 
 func (m *dashboard) clickDeviceStrip(x int) {
-	x -= len(deviceStripTitle)
-	if x < 0 {
-		return
-	}
+	left := len(deviceStripTitle)
 	for i, card := range m.queue.Cards {
-		width := ansi.StringWidth(deviceChip(card))
-		if x+len(deviceStripTitle) < m.width && x < width {
+		right := left + ansi.StringWidth(deviceChip(card))
+		if right > m.deviceStripWidth() || x < left {
+			return
+		}
+		if x < right {
 			m.focusJobs(false)
 			m.devices.selectIndex(i)
 			return
 		}
-		x -= width
+		left = right
 	}
 }
 
@@ -258,7 +240,7 @@ func (m dashboard) queueInspector() string {
 	} else {
 		lines = append(lines, " Select an NPU or a job.")
 	}
-	height := m.height - panelRow - 3
+	height := m.recentStart() - panelRow - 1
 	trend := m.activityLines()
 	lines = lines[:min(height, len(lines))]
 	if len(lines)+len(trend)+1 <= height {

@@ -88,14 +88,6 @@ func (m dashboard) modalOpen() bool {
 	return m.helpOpen || m.logJob != 0 || m.confirm != 0 || m.archive.finding || m.archive.detailID != 0
 }
 
-func (m dashboard) navigation() []dashboardButton {
-	return []dashboardButton{
-		{"Queue", "1", true, m.archive.screen == queueScreen},
-		{"History", "2", true, m.archive.screen == historyScreen},
-		{"Stats", "3", true, m.archive.screen == statsScreen},
-	}
-}
-
 func (m dashboard) archiveButtons() []dashboardButton {
 	a := m.archive
 	switch {
@@ -445,8 +437,11 @@ func (m dashboard) clickArchive(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if i := msg.Y - trendFirstRow; m.archive.trend != nil && i >= 0 && i < len(m.archive.trend.Buckets) {
-			m.selectTrend(i)
+		if i := msg.Y - trendFirstRow; m.archive.trend != nil && i >= 0 {
+			first, stop := m.trendChartPage()
+			if first+i < stop {
+				m.selectTrend(first + i)
+			}
 		}
 		return m, nil
 	}

@@ -14,9 +14,9 @@ import (
 
 const (
 	toolbarRow     = 2
-	navigationRow  = 1
-	deviceStripRow = 3
-	panelRow       = 8
+	deviceStripRow = 1
+	queueUsageRow  = 4
+	panelRow       = 6
 	firstTableRow  = panelRow + 2
 )
 
@@ -85,18 +85,7 @@ func (m dashboard) buttons() []dashboardButton {
 	if m.logJob != 0 {
 		return []dashboardButton{{"Back", "esc", true, false}, {"Refresh logs", "r", !m.logPending, false}}
 	}
-	if buttons := m.archiveButtons(); buttons != nil {
-		return buttons
-	}
-	job, selected := m.selectedJob()
-	canRead := selected && m.canReadJob(job)
-	return []dashboardButton{
-		{"Devices", "left", true, !m.jobsFocused},
-		{"Jobs", "right", true, m.jobsFocused},
-		{"Logs", "l", canRead, false},
-		{"Cancel", "c", canRead && !api.Terminal(job.State) && !m.actionPending, false},
-		{"Refresh", "r", !m.refreshing, false},
-	}
+	return m.archiveButtons()
 }
 
 func (m dashboard) selectedJob() (api.Job, bool) {
@@ -200,6 +189,29 @@ func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return model, cmd
 	}
 	switch key {
+	case "h":
+		cmd := m.showScreen(historyScreen)
+		return m, cmd
+	case "o":
+		if len(m.recent.jobs) != 0 {
+			cmd := m.openDetail(m.recent.jobs[0].ID)
+			return m, cmd
+		}
+	case "p":
+		m.archive.byCard = true
+		if m.queue != nil && m.devices.cursor < len(m.queue.Cards) {
+			m.archive.cardID = m.queue.Cards[m.devices.cursor].ID
+		}
+		cmd := m.showScreen(statsScreen)
+		return m, cmd
+	case "s":
+		m.archive.byCard = false
+		if m.archive.days != 1 {
+			m.archive.days = 1
+			m.archive.trend, m.archive.cards, m.archive.bucket = nil, nil, -1
+		}
+		cmd := m.showScreen(statsScreen)
+		return m, cmd
 	case "tab", "shift+tab":
 		m.focusJobs(!m.jobsFocused)
 	case "left":
@@ -267,27 +279,49 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if msg.Button != tea.MouseLeft || m.queue == nil || m.width < minWidth || m.height < minHeight {
 		return m, nil
 	}
-	switch msg.Y {
-	case toolbarRow:
-		return m.clickButtons(msg.X, m.buttons())
-	case navigationRow:
-		if !m.modalOpen() {
-			if msg.X >= m.width-len("[? Help]") && msg.X < m.width {
-				return m.handleKey(dashboardKey("?"))
-			}
-			return m.clickButtons(msg.X, m.navigation())
-		}
-	case deviceStripRow:
-		if !m.modalOpen() && m.archive.screen == queueScreen {
-			m.clickDeviceStrip(msg.X)
-			return m, nil
-		}
-	}
 	if m.modalOpen() {
+		if msg.Y == toolbarRow {
+			return m.clickButtons(msg.X, m.buttons())
+		}
 		return m, nil
 	}
+	if msg.Y == m.height-1 {
+		if msg.X >= m.width-buttonWidth(helpButton) {
+			return m.clickButtons(msg.X-m.width+buttonWidth(helpButton), []dashboardButton{helpButton})
+		}
+		return m.clickButtons(msg.X, m.footerButtons())
+	}
 	if m.archive.screen != queueScreen {
+		if msg.Y == toolbarRow {
+			return m.clickButtons(msg.X, m.buttons())
+		}
 		return m.clickArchive(msg)
+	}
+	switch msg.Y {
+	case deviceStripRow:
+		cardStatsX := m.width - buttonWidth(cardStatsButton)
+		if msg.X >= cardStatsX {
+			return m.clickButtons(msg.X-cardStatsX, []dashboardButton{cardStatsButton})
+		}
+		m.clickDeviceStrip(msg.X)
+		return m, nil
+	case queueUsageRow:
+		return m.clickButtons(msg.X, []dashboardButton{usageButton})
+	case panelRow:
+		if m.width < sideBySide {
+			button := m.focusButton()
+			return m.clickButtons(msg.X-m.width+buttonWidth(button), []dashboardButton{button})
+		}
+	case m.recentStart():
+		return m.clickButtons(msg.X-m.width+buttonWidth(historyButton), []dashboardButton{historyButton})
+	default:
+		if i := msg.Y - m.recentStart() - 1; i >= 0 && i < m.recentRows() {
+			if i < len(m.recent.jobs) {
+				cmd := m.openDetail(m.recent.jobs[i].ID)
+				return m, cmd
+			}
+			return m, nil
+		}
 	}
 	if msg.Y < panelRow {
 		return m, nil
@@ -309,7 +343,7 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 
 func (m dashboard) clickButtons(x int, buttons []dashboardButton) (tea.Model, tea.Cmd) {
 	for _, button := range buttons {
-		width := len(button.label) + 2
+		width := buttonWidth(button)
 		if x >= 0 && x < width && button.enabled {
 			return m.handleKey(dashboardKey(button.key))
 		}
