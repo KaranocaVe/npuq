@@ -77,7 +77,10 @@ func (m dashboard) historyLines() []string {
 	}
 	job, ok := m.historyJob()
 	if !ok {
-		return append(lines, "No finished jobs match this filter.", "/ Find by ID  ·  m Scope  ·  r Refresh")
+		if a.historyFiltered() {
+			return append(lines, "No finished jobs match these filters.", renderButtons([]dashboardButton{historyResetButton})+"  0 clears filters")
+		}
+		return append(lines, "No finished jobs yet.", "/ Find by ID  ·  r Refresh")
 	}
 	ended := ""
 	if job.ExitCode != nil {

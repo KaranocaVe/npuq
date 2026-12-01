@@ -198,7 +198,56 @@ func TestCardStatsMouseScrollAndMetric(t *testing.T) {
 	if m.archive.cardID != first {
 		t.Fatalf("click did not select the first displayed card (%d)", first)
 	}
-	if click(15, toolbarRow) == nil || !m.archive.mine || !m.archive.byCard || m.archive.cards != nil {
+	if click(15, toolbarRow) == nil || !m.archive.statsMine || !m.archive.byCard || m.archive.cards != nil {
 		t.Fatal("scope change did not reload card stats")
+	}
+}
+
+func TestHistoryAndStatsScopesAreIndependent(t *testing.T) {
+	m := sizedDashboard(48, 14)
+	m.queue = &api.Queue{}
+	var model tea.Model = m
+	step := func(msg tea.Msg) tea.Cmd {
+		var cmd tea.Cmd
+		model, cmd = model.Update(msg)
+		m = model.(dashboard)
+		return cmd
+	}
+	key := func(key string) tea.Cmd {
+		return step(dashboardKey(key))
+	}
+	historyReply := func(page *api.HistoryPage) {
+		step(archiveResult{request: m.archive.request, res: api.Response{History: page}})
+	}
+
+	key("2")
+	historyReply(&api.HistoryPage{NextID: 30, Jobs: []api.Job{{ID: 30, UID: 1001, Owner: "bubu", State: api.Failed}}})
+	key("]")
+	oldPage := &api.HistoryPage{Jobs: []api.Job{{ID: 20, UID: 1001, Owner: "bubu", State: api.Failed}}}
+	historyReply(oldPage)
+	key("3")
+	key("b")
+	key("m")
+	key("2")
+	if !m.archive.statsMine || m.archive.historyMine || m.archive.page != oldPage || len(m.archive.before) != 1 {
+		t.Fatalf("Stats scope changed the History filters or page: %s", ansi.Strip(m.View().Content))
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "Job #20") {
+		t.Fatal("returning from Stats hid history rows")
+	}
+
+	key("m")
+	key("f")
+	historyReply(&api.HistoryPage{})
+	if content := ansi.Strip(m.View().Content); !strings.Contains(content, "[Show all]") {
+		t.Fatalf("empty filtered history has no reset button: %s", content)
+	}
+	if cmd := step(tea.MouseClickMsg{X: 2, Y: historyResetRow, Button: tea.MouseLeft}); cmd == nil ||
+		m.archive.historyFiltered() || len(m.archive.before) != 0 || !m.archive.statsMine {
+		t.Fatal("Show all did not reset only the History filters")
+	}
+	historyReply(&api.HistoryPage{Jobs: []api.Job{{ID: 30, UID: 1001, State: api.Failed}}})
+	if content := ansi.Strip(m.View().Content); !strings.Contains(content, "[Everyone]") || !strings.Contains(content, "Job #30") {
+		t.Fatalf("history rows did not return after clearing filters: %s", content)
 	}
 }

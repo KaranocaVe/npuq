@@ -22,28 +22,30 @@ const (
 	historyFilterRow = 4
 	historyPageRow   = 5
 	historyFirstRow  = 7
+	historyResetRow  = 7
 	trendFirstRow    = 6
 	archiveRefresh   = 5 * time.Second
 )
 
 type archiveView struct {
-	screen    dashboardScreen
-	grid      dashboardGrid
-	page      *api.HistoryPage
-	before    []int64
-	filter    int
-	mine      bool
-	days      int
-	trend     *api.OutcomeTrend
-	bucket    int
-	byCard    bool
-	byRuntime bool
-	cards     *api.CardStats
-	cardID    int
-	request   uint64
-	pending   bool
-	last      time.Time
-	err       error
+	screen      dashboardScreen
+	grid        dashboardGrid
+	page        *api.HistoryPage
+	before      []int64
+	filter      int
+	historyMine bool
+	statsMine   bool
+	days        int
+	trend       *api.OutcomeTrend
+	bucket      int
+	byCard      bool
+	byRuntime   bool
+	cards       *api.CardStats
+	cardID      int
+	request     uint64
+	pending     bool
+	last        time.Time
+	err         error
 
 	finding   bool
 	find      textinput.Model
@@ -102,16 +104,12 @@ func (m dashboard) archiveButtons() []dashboardButton {
 	case a.detailID != 0:
 		return []dashboardButton{{"Back", "esc", true, false}, {"Logs", "l", a.detailJob != nil && m.canReadJob(*a.detailJob), false}}
 	}
-	scope := "Everyone"
-	if a.mine {
-		scope = "Mine"
-	}
 	switch a.screen {
 	case historyScreen:
 		job, ok := m.historyJob()
 		return []dashboardButton{
 			{"Details", "enter", ok, false}, {"Logs", "l", ok && m.canReadJob(job), false},
-			{"Find", "/", true, false}, {scope, "m", true, a.mine}, {"Refresh", "r", !a.pending, false},
+			{"Find", "/", true, false}, scopeButton(a.historyMine), {"Refresh", "r", !a.pending, false},
 		}
 	case statsScreen:
 		mode := "By card"
@@ -120,10 +118,23 @@ func (m dashboard) archiveButtons() []dashboardButton {
 		}
 		return []dashboardButton{
 			{"24h", "d", true, a.days == 1}, {"7d", "w", true, a.days == 7},
-			{scope, "m", true, a.mine}, {"Refresh", "r", !a.pending, false}, {mode, "b", true, false},
+			scopeButton(a.statsMine), {"Refresh", "r", !a.pending, false}, {mode, "b", true, false},
 		}
 	}
 	return nil
+}
+
+func scopeButton(mine bool) dashboardButton {
+	if mine {
+		return dashboardButton{"Mine", "m", true, true}
+	}
+	return dashboardButton{"Everyone", "m", true, false}
+}
+
+var historyResetButton = dashboardButton{"Show all", "0", true, false}
+
+func (a archiveView) historyFiltered() bool {
+	return a.historyMine || a.filter != 0
 }
 
 func (m dashboard) historyButtons() []dashboardButton {
@@ -163,13 +174,13 @@ func (m *dashboard) loadArchive(clear bool) tea.Cmd {
 		if n := len(a.before); n > 0 {
 			before = a.before[n-1]
 		}
-		req = api.Request{Op: "history", History: &api.HistoryQuery{Mine: a.mine, State: historyFilters[a.filter].state, BeforeID: before}}
+		req = api.Request{Op: "history", History: &api.HistoryQuery{Mine: a.historyMine, State: historyFilters[a.filter].state, BeforeID: before}}
 		if clear {
 			a.page = nil
 			a.grid.replace(nil)
 		}
 	case statsScreen:
-		window := &api.StatsWindow{Days: a.days, Mine: a.mine}
+		window := &api.StatsWindow{Days: a.days, Mine: a.statsMine}
 		if a.byCard {
 			req = api.Request{Op: "card-stats", CardStats: window}
 		} else {
@@ -346,8 +357,13 @@ func (m *dashboard) handleHistoryKey(key string) tea.Cmd {
 			return m.openLogs(job)
 		}
 	case "m":
-		a.mine, a.before, a.trend, a.cards = !a.mine, nil, nil, nil
+		a.historyMine, a.before = !a.historyMine, nil
 		return m.loadArchive(true)
+	case "0":
+		if a.historyFiltered() {
+			a.historyMine, a.filter, a.before = false, 0, nil
+			return m.loadArchive(true)
+		}
 	case "r":
 		if !a.pending {
 			return m.loadArchive(false)
@@ -374,8 +390,7 @@ func (m *dashboard) handleStatsKey(key string) tea.Cmd {
 	case "esc":
 		return m.showScreen(queueScreen)
 	case "m":
-		a.mine, a.before, a.page = !a.mine, nil, nil
-		a.grid.replace(nil)
+		a.statsMine = !a.statsMine
 		return m.loadArchive(true)
 	case "d", "w":
 		days := 1
@@ -431,6 +446,9 @@ func (m dashboard) clickArchive(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			m.selectTrend(i)
 		}
 		return m, nil
+	}
+	if msg.Y == historyResetRow && m.archive.page != nil && len(m.archive.page.Jobs) == 0 && m.archive.historyFiltered() {
+		return m.clickButtons(msg.X, []dashboardButton{historyResetButton})
 	}
 	switch msg.Y {
 	case historyFilterRow:
