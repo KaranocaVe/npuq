@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/KaranocaVe/npuq/internal/api"
 )
 
 type State struct {
@@ -19,6 +21,7 @@ type State struct {
 	Busy                bool
 	Known               bool
 	BackgroundProcesses int
+	Telemetry           *api.CardTelemetry
 }
 
 type location struct{ card, chip int }
@@ -124,6 +127,8 @@ func parseMapping(data string) (map[int]location, error) {
 	return mapping, nil
 }
 
+var hbmRow = regexp.MustCompile(`^\S+\s+\S+\s*/\s*\S+\s+(\d+)\s*/\s*(\d+)$`)
+
 var noProcessRow = regexp.MustCompile(`(?i)^no running processes found in npu\s+(\d+)$`)
 
 func parseInfo(data string, mapping map[int]location, background map[location][]func(int) bool) map[int]State {
@@ -131,7 +136,11 @@ func parseInfo(data string, mapping map[int]location, background map[location][]
 	busy := map[int]bool{}
 	reported := map[int]bool{}
 	allowed := map[location]int{}
+	temperatures := map[int]*int{}
+	chips := map[location]api.CardTelemetry{}
 	inProcesses := false
+	withTemperature, withChipMetrics := false, false
+	currentCard := -1
 	for _, line := range strings.Split(data, "\n") {
 		fields := pipeFields(line)
 		if len(fields) == 0 {
@@ -142,6 +151,19 @@ func parseInfo(data string, mapping map[int]location, background map[location][]
 			continue
 		}
 		index := strings.Fields(fields[0])
+		if !inProcesses && len(fields) == 3 {
+			switch {
+			case strings.HasPrefix(fields[0], "NPU") && strings.EqualFold(fields[1], "Health"):
+				withTemperature = strings.HasPrefix(fields[2], "Power(W)") && strings.Contains(fields[2], "Temp(C)")
+			case strings.EqualFold(fields[0], "Chip") && strings.EqualFold(fields[1], "Bus-Id"):
+				withChipMetrics = strings.HasPrefix(fields[2], "AICore(%)") &&
+					strings.Contains(fields[2], "Memory-Usage(MB)") && strings.HasSuffix(fields[2], "HBM-Usage(MB)")
+			case currentCard >= 0 && withChipMetrics && len(index) == 1:
+				if chip, err := strconv.Atoi(index[0]); err == nil && chip >= 0 {
+					chips[location{currentCard, chip}] = parseChipMetrics(fields[2])
+				}
+			}
+		}
 		if inProcesses {
 			if match := noProcessRow.FindStringSubmatch(fields[0]); match != nil {
 				card, err := strconv.Atoi(match[1])
@@ -168,6 +190,12 @@ func parseInfo(data string, mapping map[int]location, background map[location][]
 			if err != nil || fields[1] == "" {
 				continue
 			}
+			currentCard = card
+			if withTemperature && len(fields) == 3 {
+				if values := strings.Fields(fields[2]); len(values) >= 2 {
+					temperatures[card] = metric(values[1], -50, 150)
+				}
+			}
 			if prev := health[card]; prev == "" || strings.EqualFold(prev, "OK") {
 				health[card] = fields[1]
 			}
@@ -176,14 +204,43 @@ func parseInfo(data string, mapping map[int]location, background map[location][]
 	result := make(map[int]State, len(mapping))
 	for id, loc := range mapping {
 		h := health[loc.card]
-		result[id] = State{
+		sample := chips[loc]
+		sample.Temperature = temperatures[loc.card]
+		state := State{
 			Health:              h,
 			Busy:                busy[loc.card],
 			Known:               h != "" && reported[loc.card],
 			BackgroundProcesses: allowed[loc],
 		}
+		if sample.CorePercent != nil || sample.Temperature != nil || sample.HBM != nil {
+			state.Telemetry = &sample
+		}
+		result[id] = state
 	}
 	return result
+}
+
+func metric(value string, low, high int) *int {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < low || n > high {
+		return nil
+	}
+	return &n
+}
+
+func parseChipMetrics(raw string) api.CardTelemetry {
+	var sample api.CardTelemetry
+	if values := strings.Fields(raw); len(values) != 0 {
+		sample.CorePercent = metric(values[0], 0, 100)
+	}
+	if values := hbmRow.FindStringSubmatch(raw); values != nil {
+		used, usedErr := strconv.Atoi(values[1])
+		total, totalErr := strconv.Atoi(values[2])
+		if usedErr == nil && totalErr == nil && total > 0 && used <= total {
+			sample.HBM = &api.HBMMemory{UsedMiB: used, TotalMiB: total}
+		}
+	}
+	return sample
 }
 
 func pipeFields(line string) []string {

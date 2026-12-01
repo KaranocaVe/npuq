@@ -16,18 +16,20 @@ import (
 )
 
 var (
-	dashboardTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	dashboardOK    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
-	dashboardWarn  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3"))
-	dashboardMuted = lipgloss.NewStyle().Faint(true)
+	dashboardTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("80"))
+	dashboardOK    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("114"))
+	dashboardWarn  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("222"))
+	dashboardMuted = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	dashboardAlert = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203"))
 )
 
 const (
-	panelGap    = "  "
-	deviceWidth = 30
-	sideBySide  = 80
-	minWidth    = 48
-	minHeight   = 14
+	panelGap       = "  "
+	deviceWidth    = 30
+	inspectorWidth = 31
+	sideBySide     = 80
+	minWidth       = 48
+	minHeight      = 14
 )
 
 func newDashboard(socket string, interval time.Duration) dashboard {
@@ -40,7 +42,7 @@ func newDashboard(socket string, interval time.Duration) dashboard {
 
 func dashboardTableStyles(focused bool) table.Styles {
 	styles := table.DefaultStyles()
-	styles.Header = styles.Header.Foreground(lipgloss.Color("6"))
+	styles.Header = styles.Header.Foreground(lipgloss.Color("80")).Bold(true)
 	styles.Selected = lipgloss.NewStyle().Reverse(focused).Bold(focused)
 	return styles
 }
@@ -58,22 +60,41 @@ func (m *dashboard) focusJobs(selected bool) {
 	}
 }
 
-func (m *dashboard) layout() {
-	cards, jobs := m.width, m.width
-	if m.width >= sideBySide {
-		cards, jobs = deviceWidth, m.width-deviceWidth-len(panelGap)
+func (m dashboard) hasInspector() bool { return m.width >= 92 && m.height >= 18 }
+
+func (m dashboard) hasQueueInspector() bool { return m.width >= 117 && m.height >= 18 }
+
+func (m dashboard) cardTableWidth() int {
+	if m.width < sideBySide {
+		return m.width
 	}
+	if m.hasQueueInspector() {
+		return 42
+	}
+	return deviceWidth
+}
+
+func (m *dashboard) layout() {
+	cards, jobs := m.cardTableWidth(), m.width
+	if m.width >= sideBySide {
+		jobs -= cards + len(panelGap)
+	}
+	if m.hasQueueInspector() {
+		jobs -= inspectorWidth + len(panelGap)
+	}
+	showTelemetry := cards >= 42
 	m.devices.SetColumns([]table.Column{
-		{Title: "ID", Width: 2}, {Title: "State", Width: 9},
-		{Title: "Health", Width: 6}, {Title: "Job", Width: max(cards-25, 5)},
+		{Title: "NPU", Width: 3}, {Title: "State", Width: 9},
+		{Title: "Job", Width: 5}, {Title: "Core", Width: ifWidth(showTelemetry, 4)},
+		{Title: "HBM", Width: ifWidth(showTelemetry, 4)}, {Title: "Temp", Width: ifWidth(showTelemetry, 5)},
+		{Title: "Health", Width: ifWidth(!showTelemetry, 5)},
 	})
 	m.jobs.SetColumns([]table.Column{
-		{Title: "ID", Width: 5}, {Title: "Owner", Width: 9},
-		{Title: "State", Width: 9}, {Title: "Cards", Width: max(jobs-41, 7)},
-		{Title: "Elapsed", Width: 8},
+		{Title: "ID", Width: 5}, {Title: "Owner", Width: max(7, jobs-33)},
+		{Title: "State", Width: 8}, {Title: "Cards", Width: 5}, {Title: "Time", Width: 5},
 	})
-	m.devices.SetWidth(max(cards, deviceWidth))
-	m.jobs.SetWidth(max(jobs, 48))
+	m.devices.SetWidth(max(cards, 1))
+	m.jobs.SetWidth(max(jobs, 1))
 	for _, grid := range []*dashboardGrid{&m.devices, &m.jobs} {
 		grid.SetHeight(max(m.height-12, 3))
 		grid.selectIndex(grid.cursor)
@@ -83,6 +104,13 @@ func (m *dashboard) layout() {
 	m.layoutArchive()
 }
 
+func ifWidth(visible bool, width int) int {
+	if visible {
+		return width
+	}
+	return 0
+}
+
 func (m *dashboard) syncRows() {
 	cards := make([]table.Row, 0, len(m.queue.Cards))
 	for _, card := range m.queue.Cards {
@@ -90,7 +118,19 @@ func (m *dashboard) syncRows() {
 		if card.JobID != 0 {
 			job = "#" + strconv.FormatInt(card.JobID, 10)
 		}
-		cards = append(cards, table.Row{strconv.Itoa(card.ID), printable(card.State), printable(card.Health), job})
+		core, hbm, temp := "—", "—", "—"
+		if sample := card.Telemetry; sample != nil {
+			if sample.CorePercent != nil {
+				core = fmt.Sprintf("%d%%", *sample.CorePercent)
+			}
+			if sample.HBM != nil && sample.HBM.TotalMiB > 0 {
+				hbm = fmt.Sprintf("%.0f%%", 100*float64(sample.HBM.UsedMiB)/float64(sample.HBM.TotalMiB))
+			}
+			if sample.Temperature != nil {
+				temp = fmt.Sprintf("%d°C", *sample.Temperature)
+			}
+		}
+		cards = append(cards, table.Row{strconv.Itoa(card.ID), styledDeviceState(card.State), job, core, hbm, temp, printable(card.Health)})
 	}
 	jobs := make([]table.Row, 0, len(m.queue.Jobs))
 	for _, job := range m.queue.Jobs {
@@ -101,7 +141,7 @@ func (m *dashboard) syncRows() {
 		case len(job.Requested) > 0:
 			devices = deviceIDs(job.Requested)
 		case job.Cards > 0:
-			devices = fmt.Sprintf("%d req.", job.Cards)
+			devices = fmt.Sprintf("%d any", job.Cards)
 		}
 		start := job.SubmittedAt
 		if job.StartedAt != nil {
@@ -115,7 +155,7 @@ func (m *dashboard) syncRows() {
 		if !start.IsZero() {
 			elapsed = compactDuration(end.Sub(start))
 		}
-		jobs = append(jobs, table.Row{strconv.FormatInt(job.ID, 10), printable(job.Owner), printable(job.State), devices, elapsed})
+		jobs = append(jobs, table.Row{strconv.FormatInt(job.ID, 10), printable(job.Owner), styledJobState(job.State), devices, elapsed})
 	}
 	m.devices.replace(cards)
 	m.jobs.replace(jobs)
@@ -132,24 +172,40 @@ func (m dashboard) render() string {
 	if m.height < 1 || m.width < 1 {
 		return ""
 	}
-	title := dashboardTitle.Render("npuq") + "  Ascend Queue"
+	title := dashboardTitle.Reverse(true).Render(" npuq ")
 	status := "Connecting to " + printable(m.socket)
 	if m.err != nil {
 		status = dashboardWarn.Render("Disconnected") + "  " + printable(m.err.Error())
 	} else if !m.updated.IsZero() {
 		if m.stream {
-			status = dashboardOK.Render("Live stream") + "  ·  updated " + m.updated.Format("15:04:05")
+			status = dashboardOK.Render("● Live stream") + "  " + m.updated.Format("15:04:05")
 		} else {
 			status = dashboardOK.Render("Polling") + fmt.Sprintf("  %s  ·  every %s", m.updated.Format("15:04:05"), m.interval)
 		}
 	}
-	lines := []string{title, status}
+	if m.width >= 64 {
+		title += "  Ascend Queue"
+	}
+	lines := []string{joinDashboardLine(title, status, m.width)}
+	footer := ""
 	if m.width < minWidth || m.height < minHeight {
 		lines = append(lines, "Enlarge terminal for the dashboard.", "q quit")
 	} else if m.queue != nil {
-		lines = append(lines, m.toolbar())
 		rule := dashboardMuted.Render(strings.Repeat("─", m.width))
+		if m.modalOpen() {
+			lines = append(lines, "", m.toolbar())
+		} else {
+			top := m.deviceStrip()
+			if m.archive.screen != queueScreen {
+				top = rule
+			}
+			lines = append(lines, m.navigationBar(), m.toolbar(), top)
+			footer = m.dashboardFooter()
+		}
 		switch {
+		case m.helpOpen:
+			lines = append(lines, rule)
+			lines = append(lines, m.helpLines()...)
 		case m.confirm != 0:
 			lines = append(lines, rule, dashboardWarn.Render(fmt.Sprintf("Cancel job #%d?", m.confirm)), "Enter confirms  ·  Esc keeps the job")
 		case m.logJob != 0:
@@ -159,23 +215,25 @@ func (m dashboard) render() string {
 		case m.archive.detailID != 0:
 			lines = append(lines, rule, dashboardTitle.Render(fmt.Sprintf("Job #%d · Details", m.archive.detailID)), m.archive.detail.View(), rule, "Wheel/↑↓ scroll  ·  Esc back  ·  q quit")
 		default:
-			lines = append(lines, renderButtons(m.navigation()))
 			switch m.archive.screen {
 			case historyScreen:
 				lines = append(lines, m.historyLines()...)
 			case statsScreen:
+				stats := m.trendLines()
 				if m.archive.byCard {
-					lines = append(lines, m.cardStatsLines()...)
-				} else {
-					lines = append(lines, m.trendLines()...)
+					stats = m.cardStatsLines()
 				}
+				if preview := m.statsInspector(); preview != "" {
+					stats = []string{joinDashboardColumns(strings.Join(stats, "\n"), preview, m.historyListWidth(), " │")}
+				}
+				lines = append(lines, stats...)
 			default:
 				pool, queue, history := m.summary()
 				detail := m.details()
 				if m.status != "" {
 					detail = m.status
 				}
-				lines = append(lines, pool, queue, history, rule, m.panels(), rule, detail, "1 Queue · 2 History · 3 Stats · Tab/↑↓ · q quit")
+				lines = append(lines, pool, queue, history, rule, m.panels(), detail)
 			}
 		}
 	}
@@ -184,6 +242,12 @@ func (m dashboard) render() string {
 		for _, line := range strings.Split(block, "\n") {
 			output = append(output, ansi.Truncate(line, m.width, "…"))
 		}
+	}
+	if footer != "" && len(output) < m.height {
+		for len(output) < m.height-1 {
+			output = append(output, "")
+		}
+		output = append(output, ansi.Truncate(footer, m.width, "…"))
 	}
 	return strings.Join(output[:min(m.height, len(output))], "\n")
 }
@@ -200,7 +264,7 @@ func renderButtons(buttons []dashboardButton) string {
 		case button.selected:
 			label = dashboardTitle.Reverse(true).Render(label)
 		case !button.enabled:
-			label = dashboardMuted.Render(label)
+			label = dashboardMuted.Faint(true).Render(label)
 		}
 		labels = append(labels, label)
 	}
@@ -216,7 +280,11 @@ func (m dashboard) panels() string {
 		jobs = jobTitle + "\n" + dashboardMuted.Render("  No active jobs.")
 	}
 	if m.width >= sideBySide {
-		return lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(deviceWidth+len(panelGap)).Render(card), jobs)
+		body := joinDashboardColumns(card, jobs, m.cardTableWidth(), "  ")
+		if m.hasQueueInspector() {
+			body = joinDashboardColumns(body, m.queueInspector(), m.width-inspectorWidth-len(panelGap), " │")
+		}
+		return body
 	}
 	if m.jobsFocused {
 		return jobs
@@ -297,7 +365,16 @@ func (m dashboard) summary() (string, string, string) {
 	history := "24h   History unavailable"
 	compact := m.width < sideBySide
 	if compact {
-		pool = fmt.Sprintf("Pool  %d free / %d reserved / %d ext / %d down / %d excl", free, reserved, external, unavailable, excluded)
+		parts := []string{fmt.Sprintf("%d free", free), fmt.Sprintf("%d reserved", reserved)}
+		for _, item := range []struct {
+			count int
+			label string
+		}{{external, "ext"}, {unavailable, "down"}, {excluded, "excl"}} {
+			if item.count > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
+			}
+		}
+		pool = "Pool  " + strings.Join(parts, " · ")
 	}
 	if stats := m.queue.Stats; stats != nil {
 		wait := "—"

@@ -115,11 +115,23 @@ type Job struct {
 }
 
 type Card struct {
-	ID                  int    `json:"id"`
-	Health              string `json:"health,omitempty"`
-	State               string `json:"state"`
-	JobID               int64  `json:"job_id,omitempty"`
-	BackgroundProcesses int    `json:"background_processes,omitempty"`
+	ID                  int            `json:"id"`
+	Health              string         `json:"health,omitempty"`
+	State               string         `json:"state"`
+	JobID               int64          `json:"job_id,omitempty"`
+	BackgroundProcesses int            `json:"background_processes,omitempty"`
+	Telemetry           *CardTelemetry `json:"telemetry,omitempty"`
+}
+
+type CardTelemetry struct {
+	CorePercent *int       `json:"core_percent,omitempty"`
+	Temperature *int       `json:"temperature_c,omitempty"`
+	HBM         *HBMMemory `json:"hbm,omitempty"`
+}
+
+type HBMMemory struct {
+	UsedMiB  int `json:"used_mib"`
+	TotalMiB int `json:"total_mib"`
 }
 
 type Queue struct {

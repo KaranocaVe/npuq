@@ -140,3 +140,39 @@ func TestDashboardWheelAndMouseAfterScroll(t *testing.T) {
 		t.Fatalf("click selected job %d, expected %d", job.ID, q.Jobs[first].ID)
 	}
 }
+
+func TestDashboardHardwareInspectorAndHelp(t *testing.T) {
+	m := sizedDashboard(120, 26)
+	core, temp := 0, 34
+	q := &api.Queue{
+		Cards: []api.Card{
+			{ID: 0, Health: "OK", State: "free", BackgroundProcesses: 1, Telemetry: &api.CardTelemetry{
+				CorePercent: &core, Temperature: &temp, HBM: &api.HBMMemory{UsedMiB: 4096, TotalMiB: 65536},
+			}},
+			{ID: 7, Health: "OK", State: "reserved", JobID: 19},
+		},
+		Jobs: []api.Job{{ID: 19, State: api.Running}},
+	}
+	now := time.Now()
+	model, _ := m.Update(queueUpdate{queue: q, at: now, stream: true})
+	model, _ = model.Update(clockTick(now.Add(time.Second)))
+	model, _ = model.Update(tea.MouseClickMsg{X: 6, Y: deviceStripRow, Button: tea.MouseLeft})
+	got := model.(dashboard)
+	if got.jobsFocused || got.devices.cursor != 0 || len(got.activity) != 1 || got.activity[0].reserved != 1 {
+		t.Fatal("device strip or live activity did not use the current queue")
+	}
+	content := ansi.Strip(model.View().Content)
+	for _, part := range []string{"NPU 0", "Allowed processes  1", "AI Core    0%", "4.0 / 64.0 GiB", "34°C", "Last 60s"} {
+		if !strings.Contains(content, part) {
+			t.Fatalf("missing %q in %s", part, content)
+		}
+	}
+	model, _ = model.Update(tea.MouseClickMsg{X: 118, Y: navigationRow, Button: tea.MouseLeft})
+	if !strings.Contains(ansi.Strip(model.View().Content), "Keyboard shortcuts") {
+		t.Fatal("mouse did not open help")
+	}
+	model, _ = model.Update(dashboardKey("esc"))
+	if got := model.(dashboard); got.helpOpen || got.jobsFocused || got.devices.cursor != 0 {
+		t.Fatal("closing help discarded the active selection")
+	}
+}

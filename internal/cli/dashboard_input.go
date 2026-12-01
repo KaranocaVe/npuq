@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	toolbarRow    = 2
-	navigationRow = 3
-	panelRow      = 8
-	firstTableRow = panelRow + 2
+	toolbarRow     = 2
+	navigationRow  = 1
+	deviceStripRow = 3
+	panelRow       = 8
+	firstTableRow  = panelRow + 2
 )
 
 type dashboardGrid struct {
@@ -62,6 +63,9 @@ type dashboardButton struct {
 }
 
 func (m dashboard) buttons() []dashboardButton {
+	if m.helpOpen {
+		return []dashboardButton{{"Back", "esc", true, false}}
+	}
 	if m.confirm != 0 {
 		return []dashboardButton{{"Keep job", "esc", true, false}, {"Confirm cancel", "y", !m.actionPending, false}}
 	}
@@ -144,6 +148,16 @@ func (m dashboard) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" || key == "q" && !m.archive.finding {
 		return m, tea.Quit
+	}
+	if m.helpOpen {
+		if key == "esc" || key == "?" {
+			m.helpOpen = false
+		}
+		return m, nil
+	}
+	if key == "?" && !m.modalOpen() {
+		m.helpOpen = true
+		return m, nil
 	}
 	if m.confirm != 0 {
 		switch key {
@@ -245,7 +259,15 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m.clickButtons(msg.X, m.buttons())
 	case navigationRow:
 		if !m.modalOpen() {
+			if msg.X >= m.width-len("[? Help]") && msg.X < m.width {
+				return m.handleKey(dashboardKey("?"))
+			}
 			return m.clickButtons(msg.X, m.navigation())
+		}
+	case deviceStripRow:
+		if !m.modalOpen() && m.archive.screen == queueScreen {
+			m.clickDeviceStrip(msg.X)
+			return m, nil
 		}
 	}
 	if m.modalOpen() {
@@ -257,8 +279,11 @@ func (m dashboard) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if msg.Y < panelRow {
 		return m, nil
 	}
+	if m.hasQueueInspector() && msg.X >= m.width-inspectorWidth-len(panelGap) {
+		return m, nil
+	}
 	if m.width >= sideBySide {
-		m.focusJobs(msg.X >= deviceWidth+len(panelGap))
+		m.focusJobs(msg.X >= m.cardTableWidth()+len(panelGap))
 	}
 	grid := m.activeGrid()
 	i := msg.Y - firstTableRow
@@ -307,7 +332,7 @@ func dashboardKey(key string) tea.KeyPressMsg {
 }
 
 func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
-	if m.confirm != 0 || m.queue == nil || m.width < minWidth || m.height < minHeight {
+	if m.confirm != 0 || m.helpOpen || m.queue == nil || m.width < minWidth || m.height < minHeight {
 		return
 	}
 	scroll := 3
@@ -334,7 +359,7 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 		}
 		return
 	case m.archive.screen == statsScreen:
-		if msg.Y >= trendFirstRow {
+		if msg.Y >= trendFirstRow && msg.X < m.historyListWidth() {
 			m.moveStats(scroll / 3)
 		}
 		return
@@ -342,8 +367,11 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 	if msg.Y < panelRow || msg.Y >= firstTableRow+m.activeGrid().Height() {
 		return
 	}
+	if m.hasQueueInspector() && msg.X >= m.width-inspectorWidth-len(panelGap) {
+		return
+	}
 	if m.width >= sideBySide {
-		m.focusJobs(msg.X >= deviceWidth+len(panelGap))
+		m.focusJobs(msg.X >= m.cardTableWidth()+len(panelGap))
 	}
 	grid := m.activeGrid()
 	grid.selectIndex(grid.cursor + scroll)

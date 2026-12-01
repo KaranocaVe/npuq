@@ -85,7 +85,7 @@ func newArchive() archiveView {
 }
 
 func (m dashboard) modalOpen() bool {
-	return m.logJob != 0 || m.confirm != 0 || m.archive.finding || m.archive.detailID != 0
+	return m.helpOpen || m.logJob != 0 || m.confirm != 0 || m.archive.finding || m.archive.detailID != 0
 }
 
 func (m dashboard) navigation() []dashboardButton {
@@ -430,6 +430,9 @@ func (m *dashboard) handleStatsKey(key string) tea.Cmd {
 
 func (m dashboard) clickArchive(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if m.archive.screen == statsScreen {
+		if msg.X >= m.historyListWidth() {
+			return m, nil
+		}
 		if m.archive.byCard {
 			if msg.Y == cardChartOptionsRow {
 				return m.clickButtons(msg.X, m.cardChartButton())
@@ -458,7 +461,7 @@ func (m dashboard) clickArchive(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	default:
 		grid := &m.archive.grid
 		i := msg.Y - historyFirstRow
-		if i >= 0 && i < grid.Height() && grid.first+i < len(grid.rows) {
+		if msg.X < m.historyListWidth() && i >= 0 && i < grid.Height() && grid.first+i < len(grid.rows) {
 			grid.selectIndex(grid.first + i)
 		}
 	}

@@ -446,7 +446,7 @@ func (d *daemon) cardStatus() ([]api.Card, error) {
 	cards := make([]api.Card, 0, len(d.ids))
 	for _, id := range d.ids {
 		status := d.probe[id]
-		card := api.Card{ID: id, Health: status.Health, JobID: held[id], BackgroundProcesses: status.BackgroundProcesses}
+		card := api.Card{ID: id, Health: status.Health, JobID: held[id], BackgroundProcesses: status.BackgroundProcesses, Telemetry: status.Telemetry}
 		switch {
 		case card.JobID != 0:
 			card.State = "reserved"

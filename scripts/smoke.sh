@@ -21,7 +21,10 @@ if [ "$2" = -m ]; then
   printf '0 0 3 Ascend 910B3\n1 0 6 Ascend 910B3\n'
   exit
 fi
-printf '| 0 910B3 | OK |\n| 1 910B3 | OK |\n'
+printf '| NPU Name | Health | Power(W) Temp(C) Hugepages-Usage(page) |\n'
+printf '| Chip | Bus-Id | AICore(%%) Memory-Usage(MB) HBM-Usage(MB) |\n'
+printf '| 0 910B3 | OK | 88.2 34 0 / 0 |\n| 0 | 0000:0E:00.0 | 0 0 / 0 3519 / 65536 |\n'
+printf '| 1 910B3 | OK | 90.0 33 0 / 0 |\n| 0 | 0000:10:00.0 | 67 0 / 0 10240 / 65536 |\n'
 printf '| NPU     Chip | Process id | Process name | Process memory(MB) |\n'
 printf '| No running processes found in NPU 0 |\n'
 if [ -e "${0%/*}/busy" ]; then
@@ -134,7 +137,13 @@ def call(**request):
 def queue(include_stats):
     return call(op="queue", include_stats=include_stats)["queue"]
 
-assert "stats" not in queue(False)
+plain_queue = queue(False)
+assert "stats" not in plain_queue
+card3, card6 = plain_queue["cards"]
+assert card3["id"] == 3 and card3["telemetry"]["core_percent"] == 0, card3
+assert card6["id"] == 6 and card6["telemetry"] == {
+    "core_percent": 67, "temperature_c": 33, "hbm": {"used_mib": 10240, "total_mib": 65536}
+}, card6
 stats = queue(True)["stats"]
 assert stats["succeeded"] == 3 and stats["timed_out"] == 1 and stats["cancelled"] == 2, stats
 assert stats["started"] == 5 and stats["mean_wait_ns"] >= 0, stats

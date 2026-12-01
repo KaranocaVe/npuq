@@ -101,3 +101,31 @@ func TestBackgroundProcessOnlyExemptsMatchingDeviceAndPID(t *testing.T) {
 	assert(infoFixture+"| 0  0 | 56594 | python3 | 119 |\n", true, false)
 	assert(infoFixture+"| 1  0 | 56593 | python3 | 119 |\n", false, true)
 }
+
+func TestAscendTelemetryUsesLogicalChipIDs(t *testing.T) {
+	info := `| NPU Name | Health | Power(W) Temp(C) Hugepages-Usage(page) |
+| Chip | Bus-Id | AICore(%) Memory-Usage(MB) HBM-Usage(MB) |
+| 0 910B3 | OK | 88.2 34 0 / 0 |
+| 0 | 0000:0E:00.0 | 0 0 / 0 3519 / 65536 |
+| 1 | 0000:0E:00.1 | 72 0 / 0 48512 / 65536 |
+| 1 910B3 | Warning | N/A N/A 0 / 0 |
+| 0 | 0000:10:00.0 | N/A 0 / 0 0 / 0 |
+| NPU Chip | Process id | Process name | Process memory(MB) |
+| No running processes found in NPU 0 |
+| No running processes found in NPU 1 |
+`
+	states := parseInfo(info, map[int]location{4: {0, 0}, 9: {0, 1}, 6: {1, 0}}, nil)
+	first, second := states[4].Telemetry, states[9].Telemetry
+	if first == nil || first.CorePercent == nil || *first.CorePercent != 0 ||
+		first.Temperature == nil || *first.Temperature != 34 || first.HBM == nil ||
+		first.HBM.UsedMiB != 3519 || first.HBM.TotalMiB != 65536 {
+		t.Fatalf("incorrect first chip telemetry: %+v", first)
+	}
+	if second == nil || second.CorePercent == nil || *second.CorePercent != 72 ||
+		second.Temperature == nil || *second.Temperature != 34 || second.HBM == nil || second.HBM.UsedMiB != 48512 {
+		t.Fatalf("incorrect second chip telemetry: %+v", second)
+	}
+	if states[6].Telemetry != nil || !states[6].Known || states[6].Health != "Warning" || states[4].Busy {
+		t.Fatalf("telemetry affected scheduling state: %+v", states)
+	}
+}

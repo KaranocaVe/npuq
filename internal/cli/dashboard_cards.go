@@ -103,7 +103,7 @@ func (m dashboard) cardStatsLines() []string {
 		labelWidth = max(labelWidth, len(fmt.Sprintf("NPU %d", card.ID)))
 		valueWidth = max(valueWidth, ansi.StringWidth(cardValue(card)))
 	}
-	width := min(48, max(m.width-labelWidth-valueWidth-4, 1))
+	width := min(48, max(m.historyListWidth()-labelWidth-valueWidth-4, 1))
 	for i := first; i < stop; i++ {
 		card := cards[i]
 		mark := "  "
@@ -120,8 +120,50 @@ func (m dashboard) cardStatsLines() []string {
 		padding := strings.Repeat(" ", width-ansi.StringWidth(bar))
 		lines = append(lines, fmt.Sprintf("%s%-*s %s%s %s", mark, labelWidth, fmt.Sprintf("NPU %d", card.ID), bar, padding, cardValue(card)))
 	}
+	if m.hasInspector() {
+		return lines
+	}
 	c := cards[selected]
 	share := float64(c.Runtime) / float64(window) * 100
 	return append(lines, fmt.Sprintf("OK %d · Fail %d · Can %d · Time %d · Lost %d", c.Succeeded, c.Failed, c.Cancelled, c.TimedOut, c.Lost),
 		fmt.Sprintf("NPU %d · %.1f%% of window · %d/%d cards", c.ID, share, selected+1, len(cards)))
+}
+
+func (m dashboard) statsInspector() string {
+	if !m.hasInspector() || m.archive.err != nil {
+		return ""
+	}
+	a := m.archive
+	var counts api.OutcomeCounts
+	var lines []string
+	if a.byCard {
+		cards, selected, _, _ := m.cardChartPage()
+		if len(cards) == 0 {
+			return ""
+		}
+		card := cards[selected]
+		counts = card.OutcomeCounts
+		ratio := float64(card.Runtime) / float64(time.Duration(a.days)*24*time.Hour)
+		lines = []string{
+			dashboardTitle.Render(fmt.Sprintf(" NPU %d · %d/%d", card.ID, selected+1, len(cards))),
+			fmt.Sprintf(" Scheduled   %s", compactDuration(card.Runtime)),
+			fmt.Sprintf(" %5.1f%%     %s", 100*ratio, miniMeter(ratio, 14)),
+		}
+	} else {
+		if a.trend == nil || a.bucket < 0 || a.bucket >= len(a.trend.Buckets) {
+			return ""
+		}
+		bucket := a.trend.Buckets[a.bucket]
+		counts = bucket.OutcomeCounts
+		lines = []string{
+			dashboardTitle.Render(" Selected window"),
+			" " + bucket.Start.Local().Format("Jan 02 15:04") + " → " + bucket.End.Local().Format("Jan 02 15:04"),
+		}
+	}
+	lines = append(lines, "", fmt.Sprintf(" Finished jobs    %d", trendTotal(counts)))
+	for i, count := range trendCounts(counts) {
+		item := trendLegend[i]
+		lines = append(lines, fmt.Sprintf(" %s %-11s %d", item.style.Render(item.glyph), item.label, count))
+	}
+	return strings.Join(lines, "\n")
 }
