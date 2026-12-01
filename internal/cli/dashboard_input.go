@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/KaranocaVe/npuq/internal/api"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -23,6 +24,7 @@ type dashboardGrid struct {
 	table.Model
 	rows          []table.Row
 	first, cursor int
+	focused       bool
 }
 
 func (g *dashboardGrid) replace(rows []table.Row) {
@@ -44,9 +46,20 @@ func (g *dashboardGrid) selectIndex(i int) {
 	g.cursor = min(max(i, 0), max(len(g.rows)-1, 0))
 	height := max(g.Height(), 1)
 	g.first = min(max(g.first, g.cursor-height+1), g.cursor, max(len(g.rows)-height, 0))
-	g.SetRows(g.rows[g.first:min(g.first+height, len(g.rows))])
-	if len(g.rows) > 0 {
-		g.SetCursor(g.cursor - g.first)
+	visible := g.rows[g.first:min(g.first+height, len(g.rows))]
+	cursor := g.cursor - g.first
+	if g.focused && len(visible) > 0 {
+		// Restore a single inverse highlight across the selected row, including colored cells.
+		visible = append([]table.Row(nil), visible...)
+		row := make(table.Row, len(visible[cursor]))
+		for i, cell := range visible[cursor] {
+			row[i] = ansi.Strip(cell)
+		}
+		visible[cursor] = row
+	}
+	g.SetRows(visible)
+	if len(visible) > 0 {
+		g.SetCursor(cursor)
 	}
 }
 

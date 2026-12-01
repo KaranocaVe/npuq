@@ -48,15 +48,18 @@ func dashboardTableStyles(focused bool) table.Styles {
 }
 
 func newDashboardTable(focused bool) dashboardGrid {
-	return dashboardGrid{Model: table.New(table.WithStyles(dashboardTableStyles(focused)))}
+	return dashboardGrid{Model: table.New(table.WithStyles(dashboardTableStyles(focused))), focused: focused}
 }
 
 func (m *dashboard) focusJobs(selected bool) {
 	if m.jobsFocused != selected {
 		m.status = ""
 		m.jobsFocused = selected
+		m.jobs.focused, m.devices.focused = selected, !selected
 		m.jobs.SetStyles(dashboardTableStyles(selected))
 		m.devices.SetStyles(dashboardTableStyles(!selected))
+		m.jobs.selectIndex(m.jobs.cursor)
+		m.devices.selectIndex(m.devices.cursor)
 	}
 }
 

@@ -23,14 +23,15 @@ func (m dashboard) historyListWidth() int {
 func (m *dashboard) layoutArchive() {
 	a := &m.archive
 	width := m.historyListWidth()
-	ownerWidth, finishedWidth, idWidth, devicesWidth := min(max(width-40, 8), 14), 11, 5, 0
+	runWidth := min(max(width-44, 4), 6)
+	ownerWidth, finishedWidth, idWidth, devicesWidth := min(max(width-35-runWidth, 9), 14), 11, 5, 0
 	if width >= 72 {
 		ownerWidth, finishedWidth, idWidth, devicesWidth = min(width-63, 21), 16, 8, 9
 	}
 	columns := []table.Column{
 		{Title: "ID", Width: idWidth}, {Title: "Owner", Width: ownerWidth},
 		{Title: "Result", Width: 9}, {Title: "Finished", Width: finishedWidth},
-		{Title: "Run", Width: 6}, {Title: "Devices", Width: devicesWidth},
+		{Title: "Run", Width: runWidth}, {Title: "Devices", Width: devicesWidth},
 	}
 	a.grid.SetColumns(columns)
 	a.grid.SetWidth(max(width, minWidth))
