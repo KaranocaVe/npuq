@@ -46,7 +46,8 @@ type Request struct {
 	Submit       *Submit       `json:"submit,omitempty"`
 	IncludeStats bool          `json:"include_stats,omitempty"`
 	History      *HistoryQuery `json:"history,omitempty"`
-	Trend        *TrendQuery   `json:"trend,omitempty"`
+	Trend        *StatsWindow  `json:"trend,omitempty"`
+	CardStats    *StatsWindow  `json:"card_stats,omitempty"`
 }
 
 type HistoryQuery struct {
@@ -61,7 +62,7 @@ type HistoryPage struct {
 	NextID int64 `json:"next_id,omitempty"`
 }
 
-type TrendQuery struct {
+type StatsWindow struct {
 	Days int  `json:"days"`
 	Mine bool `json:"mine,omitempty"`
 }
@@ -82,6 +83,18 @@ type OutcomeBucket struct {
 
 type OutcomeTrend struct {
 	Buckets []OutcomeBucket `json:"buckets"`
+}
+
+// DeviceStats counts finished jobs assigned to a logical device and sums the
+// scheduler-recorded run intervals that overlap the requested window.
+type DeviceStats struct {
+	ID      int           `json:"id"`
+	Runtime time.Duration `json:"runtime_ns"`
+	OutcomeCounts
+}
+
+type CardStats struct {
+	Devices []DeviceStats `json:"devices"`
 }
 
 type Job struct {
@@ -132,6 +145,7 @@ type Response struct {
 	Log       string        `json:"log,omitempty"`
 	History   *HistoryPage  `json:"history,omitempty"`
 	Trend     *OutcomeTrend `json:"trend,omitempty"`
+	CardStats *CardStats    `json:"card_stats,omitempty"`
 	Truncated bool          `json:"truncated,omitempty"`
 	Error     string        `json:"error,omitempty"`
 }

@@ -164,7 +164,11 @@ func (m dashboard) render() string {
 			case historyScreen:
 				lines = append(lines, m.historyLines()...)
 			case statsScreen:
-				lines = append(lines, m.trendLines()...)
+				if m.archive.byCard {
+					lines = append(lines, m.cardStatsLines()...)
+				} else {
+					lines = append(lines, m.trendLines()...)
+				}
 			default:
 				pool, queue, history := m.summary()
 				detail := m.details()

@@ -150,3 +150,55 @@ func TestArchiveRefreshesOnlyVisibleCurrentData(t *testing.T) {
 		t.Fatal("auto-refresh did not pause while a modal is open")
 	}
 }
+
+func TestCardStatsMouseScrollAndMetric(t *testing.T) {
+	m := sizedDashboard(48, 14)
+	var model tea.Model = m
+	step := func(msg tea.Msg) tea.Cmd {
+		var cmd tea.Cmd
+		model, cmd = model.Update(msg)
+		m = model.(dashboard)
+		return cmd
+	}
+	click := func(x, y int) tea.Cmd {
+		return step(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	}
+	q := &api.Queue{}
+	for i := range 8 {
+		q.Cards = append(q.Cards, api.Card{ID: i})
+	}
+	step(queueUpdate{queue: q, at: time.Now(), stream: true})
+	click(19, navigationRow)
+	prior := m.archive.request
+	if click(35, toolbarRow) == nil || !m.archive.byCard {
+		t.Fatal("mouse did not open card stats")
+	}
+	step(archiveResult{request: prior, res: api.Response{Trend: &api.OutcomeTrend{}}})
+	stats := &api.CardStats{Devices: []api.DeviceStats{
+		{ID: 7, Runtime: 12 * time.Hour, OutcomeCounts: api.OutcomeCounts{Succeeded: 2, Failed: 1}},
+	}}
+	step(archiveResult{request: m.archive.request, res: api.Response{CardStats: stats}})
+	if content := ansi.Strip(m.View().Content); !strings.Contains(content, "NPU 0") || !strings.Contains(content, "0 jobs · 0s") {
+		t.Fatalf("idle card absent: %s", content)
+	}
+	step(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	step(tea.MouseWheelMsg{X: 5, Y: trendFirstRow, Button: tea.MouseWheelDown})
+	if m.archive.cardID != 7 {
+		t.Fatal("wheel and page-down did not reach card 7")
+	}
+	click(3, cardChartOptionsRow)
+	content := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Runtime by card", "NPU 7", "3 jobs · 12h0m", "OK 2 · Fail 1", "50.0% of window"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("missing %q: %s", want, content)
+		}
+	}
+	_, _, first, _ := m.cardChartPage()
+	click(4, trendFirstRow)
+	if m.archive.cardID != first {
+		t.Fatalf("click did not select the first displayed card (%d)", first)
+	}
+	if click(15, toolbarRow) == nil || !m.archive.mine || !m.archive.byCard || m.archive.cards != nil {
+		t.Fatal("scope change did not reload card stats")
+	}
+}

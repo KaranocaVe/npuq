@@ -168,6 +168,14 @@ func trendBar(c api.OutcomeCounts, peak, width int) string {
 	return bar.String()
 }
 
+func renderTrendLegend() string {
+	var legend []string
+	for _, item := range trendLegend {
+		legend = append(legend, item.style.Render(item.glyph)+" "+item.label)
+	}
+	return strings.Join(legend, "  ")
+}
+
 func (m dashboard) trendLines() []string {
 	a := m.archive
 	hours := 4
@@ -181,11 +189,7 @@ func (m dashboard) trendLines() []string {
 	if a.trend == nil || len(a.trend.Buckets) == 0 {
 		return []string{title, "Loading stats…"}
 	}
-	var legend []string
-	for _, item := range trendLegend {
-		legend = append(legend, item.style.Render(item.glyph)+" "+item.label)
-	}
-	lines := []string{title, strings.Join(legend, "  ")}
+	lines := []string{title, renderTrendLegend()}
 	peak, sum := 0, 0
 	for _, bucket := range a.trend.Buckets {
 		total := trendTotal(bucket.OutcomeCounts)

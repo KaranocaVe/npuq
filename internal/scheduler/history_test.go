@@ -82,7 +82,7 @@ func TestOutcomeTrendWindowsAndScope(t *testing.T) {
 	addHistoryJob(t, s, 1000, api.Succeeded, now.Add(time.Second))
 	addHistoryJob(t, s, 1000, api.Queued, time.Time{})
 
-	day, err := s.outcomeTrend(t.Context(), 1000, &api.TrendQuery{Days: 1}, now)
+	day, err := s.outcomeTrend(t.Context(), 1000, &api.StatsWindow{Days: 1}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestOutcomeTrendWindowsAndScope(t *testing.T) {
 			t.Fatalf("bucket %d: %+v, want %+v", i, bucket, want[i])
 		}
 	}
-	week, err := s.outcomeTrend(t.Context(), 1000, &api.TrendQuery{Days: 7, Mine: true}, now)
+	week, err := s.outcomeTrend(t.Context(), 1000, &api.StatsWindow{Days: 7, Mine: true}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

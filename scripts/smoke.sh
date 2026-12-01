@@ -151,5 +151,11 @@ for days, bucket_count in [(1, 6), (7, 7)]:
     assert len(buckets) == bucket_count, buckets
     for state in ("succeeded", "failed", "cancelled", "timed_out", "lost"):
         assert sum(bucket[state] for bucket in buckets) == stats[state], buckets
+    per_card = call(op="card-stats", card_stats={"days": days, "mine": True})["card_stats"]["devices"]
+    assert [card["id"] for card in per_card] == [3, 6], per_card
+    card3, card6 = per_card
+    assert card3["succeeded"] == 3 and card3["timed_out"] == 1 and card3["cancelled"] == 1, card3
+    assert card6["succeeded"] == 1 and card6["cancelled"] == 0, card6
+    assert all(card["runtime_ns"] > 0 for card in per_card), per_card
 PY_STATS
 printf 'Scheduler smoke test passed\n'

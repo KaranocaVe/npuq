@@ -27,19 +27,23 @@ const (
 )
 
 type archiveView struct {
-	screen  dashboardScreen
-	grid    dashboardGrid
-	page    *api.HistoryPage
-	before  []int64
-	filter  int
-	mine    bool
-	days    int
-	trend   *api.OutcomeTrend
-	bucket  int
-	request uint64
-	pending bool
-	last    time.Time
-	err     error
+	screen    dashboardScreen
+	grid      dashboardGrid
+	page      *api.HistoryPage
+	before    []int64
+	filter    int
+	mine      bool
+	days      int
+	trend     *api.OutcomeTrend
+	bucket    int
+	byCard    bool
+	byRuntime bool
+	cards     *api.CardStats
+	cardID    int
+	request   uint64
+	pending   bool
+	last      time.Time
+	err       error
 
 	finding   bool
 	find      textinput.Model
@@ -75,7 +79,7 @@ func newArchive() archiveView {
 	find.SetWidth(22)
 	detail := viewport.New()
 	detail.SoftWrap = true
-	return archiveView{grid: newDashboardTable(true), days: 1, bucket: -1, find: find, detail: detail}
+	return archiveView{grid: newDashboardTable(true), days: 1, bucket: -1, cardID: -1, find: find, detail: detail}
 }
 
 func (m dashboard) modalOpen() bool {
@@ -110,9 +114,13 @@ func (m dashboard) archiveButtons() []dashboardButton {
 			{"Find", "/", true, false}, {scope, "m", true, a.mine}, {"Refresh", "r", !a.pending, false},
 		}
 	case statsScreen:
+		mode := "By card"
+		if a.byCard {
+			mode = "Timeline"
+		}
 		return []dashboardButton{
 			{"24h", "d", true, a.days == 1}, {"7d", "w", true, a.days == 7},
-			{scope, "m", true, a.mine}, {"Refresh", "r", !a.pending, false},
+			{scope, "m", true, a.mine}, {"Refresh", "r", !a.pending, false}, {mode, "b", true, false},
 		}
 	}
 	return nil
@@ -161,9 +169,14 @@ func (m *dashboard) loadArchive(clear bool) tea.Cmd {
 			a.grid.replace(nil)
 		}
 	case statsScreen:
-		req = api.Request{Op: "trend", Trend: &api.TrendQuery{Days: a.days, Mine: a.mine}}
+		window := &api.StatsWindow{Days: a.days, Mine: a.mine}
+		if a.byCard {
+			req = api.Request{Op: "card-stats", CardStats: window}
+		} else {
+			req = api.Request{Op: "trend", Trend: window}
+		}
 		if clear {
-			a.trend, a.bucket = nil, -1
+			a.trend, a.bucket, a.cards = nil, -1, nil
 		}
 	}
 	ctx, socket, request := m.ctx, m.socket, a.request
@@ -190,7 +203,9 @@ func (m *dashboard) applyArchive(result archiveResult) {
 	case a.err == nil && a.screen == historyScreen && result.res.History != nil:
 		a.page = result.res.History
 		m.syncHistory()
-	case a.err == nil && a.screen == statsScreen && result.res.Trend != nil:
+	case a.err == nil && a.screen == statsScreen && a.byCard && result.res.CardStats != nil:
+		a.cards = result.res.CardStats
+	case a.err == nil && a.screen == statsScreen && !a.byCard && result.res.Trend != nil:
 		a.trend = result.res.Trend
 		if a.bucket < 0 {
 			a.bucket = len(a.trend.Buckets) - 1
@@ -199,7 +214,7 @@ func (m *dashboard) applyArchive(result archiveResult) {
 	case a.err == nil:
 		a.err = errors.New("scheduler returned no archive data")
 	case a.err.Error() == "unknown operation":
-		a.err = errors.New("upgrade the scheduler to use History and Stats")
+		a.err = errors.New("upgrade the scheduler to use this view")
 	}
 }
 
@@ -331,7 +346,7 @@ func (m *dashboard) handleHistoryKey(key string) tea.Cmd {
 			return m.openLogs(job)
 		}
 	case "m":
-		a.mine, a.before, a.trend = !a.mine, nil, nil
+		a.mine, a.before, a.trend, a.cards = !a.mine, nil, nil, nil
 		return m.loadArchive(true)
 	case "r":
 		if !a.pending {
@@ -375,16 +390,43 @@ func (m *dashboard) handleStatsKey(key string) tea.Cmd {
 		if !a.pending {
 			return m.loadArchive(false)
 		}
+	case "b":
+		a.byCard = !a.byCard
+		return m.loadArchive(false)
+	case "u":
+		if a.byCard {
+			a.byRuntime = !a.byRuntime
+		}
 	case "up", "k":
-		m.selectTrend(a.bucket - 1)
+		m.moveStats(-1)
 	case "down", "j":
-		m.selectTrend(a.bucket + 1)
+		m.moveStats(1)
+	case "pgup":
+		if a.byCard {
+			m.moveStats(-m.cardChartHeight())
+		}
+	case "pgdown":
+		if a.byCard {
+			m.moveStats(m.cardChartHeight())
+		}
 	}
 	return nil
 }
 
 func (m dashboard) clickArchive(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if m.archive.screen == statsScreen {
+		if m.archive.byCard {
+			if msg.Y == cardChartOptionsRow {
+				return m.clickButtons(msg.X, m.cardChartButton())
+			}
+			if i := msg.Y - trendFirstRow; i >= 0 {
+				cards, _, first, stop := m.cardChartPage()
+				if first+i < stop {
+					m.archive.cardID = cards[first+i].ID
+				}
+			}
+			return m, nil
+		}
 		if i := msg.Y - trendFirstRow; m.archive.trend != nil && i >= 0 && i < len(m.archive.trend.Buckets) {
 			m.selectTrend(i)
 		}

@@ -346,7 +346,7 @@ func (d *daemon) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 	var response api.Response
-	if req.Op == "history" || req.Op == "trend" {
+	if req.Op == "history" || req.Op == "trend" || req.Op == "card-stats" {
 		queryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		switch req.Op {
@@ -354,6 +354,8 @@ func (d *daemon) handle(ctx context.Context, conn *net.UnixConn) {
 			response.History, err = d.store.history(queryCtx, uid, req.History)
 		case "trend":
 			response.Trend, err = d.store.outcomeTrend(queryCtx, uid, req.Trend, time.Now())
+		case "card-stats":
+			response.CardStats, err = d.store.cardStats(queryCtx, uid, req.CardStats, time.Now())
 		}
 	} else {
 		d.mu.Lock()

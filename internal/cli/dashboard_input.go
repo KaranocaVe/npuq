@@ -335,7 +335,7 @@ func (m *dashboard) handleWheel(msg tea.MouseWheelMsg) {
 		return
 	case m.archive.screen == statsScreen:
 		if msg.Y >= trendFirstRow {
-			m.selectTrend(m.archive.bucket + scroll/3)
+			m.moveStats(scroll / 3)
 		}
 		return
 	}

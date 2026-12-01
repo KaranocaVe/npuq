@@ -10,6 +10,7 @@ import (
 
 const (
 	finishedAtSQL = "unixepoch(json_extract(CAST(record AS TEXT), '$.finished_at'), 'subsec')"
+	startedAtSQL  = "unixepoch(json_extract(CAST(record AS TEXT), '$.started_at'), 'subsec')"
 	terminalSQL   = "state IN ('succeeded','failed','cancelled','timed_out','lost')"
 )
 
@@ -64,32 +65,42 @@ func (s *store) history(ctx context.Context, uid uint32, query *api.HistoryQuery
 	return page, rows.Err()
 }
 
-func (s *store) outcomeTrend(ctx context.Context, uid uint32, query *api.TrendQuery, now time.Time) (*api.OutcomeTrend, error) {
+func statsBounds(query *api.StatsWindow, now time.Time) (time.Time, time.Time, error) {
 	if query == nil || query.Days != 1 && query.Days != 7 {
-		return nil, errors.New("stats window must be 1 or 7 days")
+		return time.Time{}, time.Time{}, errors.New("stats window must be 1 or 7 days")
+	}
+	now = now.UTC().Truncate(time.Millisecond)
+	return now.Add(-time.Duration(query.Days) * 24 * time.Hour), now, nil
+}
+
+func epochMillisAsSeconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
+
+const outcomeCountsSQL = `count(*) FILTER (WHERE state = 'succeeded'),
+	count(*) FILTER (WHERE state = 'failed'),
+	count(*) FILTER (WHERE state = 'cancelled'),
+	count(*) FILTER (WHERE state = 'timed_out'),
+	count(*) FILTER (WHERE state = 'lost')`
+
+func (s *store) outcomeTrend(ctx context.Context, uid uint32, query *api.StatsWindow, now time.Time) (*api.OutcomeTrend, error) {
+	start, now, err := statsBounds(query, now)
+	if err != nil {
+		return nil, err
 	}
 	count, step := 6, 4*time.Hour
 	if query.Days == 7 {
 		count, step = 7, 24*time.Hour
 	}
-	now = now.UTC().Truncate(time.Millisecond)
-	start := now.Add(-time.Duration(count) * step)
 	trend := &api.OutcomeTrend{Buckets: make([]api.OutcomeBucket, count)}
 	for i := range trend.Buckets {
 		from := start.Add(time.Duration(i) * step)
 		trend.Buckets[i] = api.OutcomeBucket{Start: from, End: from.Add(step)}
 	}
-	epoch := func(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
 	statement := `
 		SELECT min(?, CAST(round((` + finishedAtSQL + ` - ?) * 1000) AS INTEGER) / ?) AS bucket,
-		       count(*) FILTER (WHERE state = 'succeeded'),
-		       count(*) FILTER (WHERE state = 'failed'),
-		       count(*) FILTER (WHERE state = 'cancelled'),
-		       count(*) FILTER (WHERE state = 'timed_out'),
-		       count(*) FILTER (WHERE state = 'lost')
+		       ` + outcomeCountsSQL + `
 		FROM jobs
 		WHERE ` + finishedAtSQL + ` BETWEEN ? AND ? AND ` + terminalSQL
-	args := []any{count - 1, epoch(start), step.Milliseconds(), epoch(start), epoch(now)}
+	args := []any{count - 1, epochMillisAsSeconds(start), step.Milliseconds(), epochMillisAsSeconds(start), epochMillisAsSeconds(now)}
 	if query.Mine {
 		statement += " AND uid = ?"
 		args = append(args, uid)
